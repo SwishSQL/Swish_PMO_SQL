@@ -66,6 +66,14 @@ app.use('/api/inbound', express.json({ limit: '40mb' }));
 app.use('/api/tasks/:taskId/attachments', express.json({ limit: '12mb' }));
 app.use(express.json({ limit: '4mb' }));
 app.use(cookieParser());
+// Every API answer belongs to one signed-in person: no proxy (IIS/ARR) or browser may keep a copy and hand it to
+// the next visitor, which showed one person signed in as another.
+app.use('/api', (_req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, private');
+  res.setHeader('Pragma', 'no-cache');
+  res.vary('Cookie');
+  next();
+});
 
 // Healthy means the database answers too: a load balancer or monitor can
 // wait for this before sending traffic, and a dead database shows as unhealthy.
