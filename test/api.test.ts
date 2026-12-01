@@ -1428,7 +1428,13 @@ test('change requests: after the baseline, scope, cost and schedule change only 
   assert.equal((await owner('POST', `/api/changes/${id}/decide`, { decision: 'approve' })).status, 403, 'the PMO waits for the head');
   assert.equal((await pm('POST', `/api/changes/${id}/decide`, { decision: 'approve' })).status, 403);
   assert.equal((await member('POST', `/api/changes/${id}/decide`, { decision: 'approve' })).status, 403);
-  assert.equal((await head('GET', '/api/change-requests/pending')).body.filter((c: any) => c.id === id).length, 1, 'waiting for the head');
+  assert.equal((await head('GET', '/api/change-requests/pending')).body.filter((c: any) => c.id === id && c.canDecide).length, 1, 'waiting for the head');
+  // The PMO sees it too, at the head's step, with whom it waits for, but does not decide it.
+  const watched = (await owner('GET', '/api/change-requests/pending')).body.find((c: any) => c.id === id);
+  assert.ok(watched, 'the PMO sees a request held at the department head');
+  assert.equal(watched.canDecide, false);
+  assert.equal(watched.stage, 'head');
+  assert.equal(watched.waitingFor, 'Hana Head');
   assert.equal((await head('POST', `/api/changes/${id}/decide`, { decision: 'hold' })).body.status, 'on_hold');
   assert.equal((await head('POST', `/api/changes/${id}/decide`, { decision: 'resume' })).body.status, 'pending');
   since = mails.length;
@@ -2473,4 +2479,16 @@ test('a department head also sees, in the plan, the plan projects of the project
   assert.equal(made.status, 201, JSON.stringify(made.body));
   const seen = (await head('GET', '/api/transformation')).body.flatMap((c: any) => c.dimensions).flatMap((d: any) => d.initiatives).map((i: any) => i.id);
   assert.ok(seen.includes(free.id), 'the plan project of the project they run');
+});
+
+test('an unused department can be deleted; one with projects or people says what to move first', async () => {
+  const made = await owner('POST', '/api/departments', { name: 'Cost Control Audit Test', code: 'CCAT' });
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  assert.equal((await member('DELETE', `/api/departments/${made.body.id}`)).status, 403, 'only those who manage accounts');
+  const used = (await owner('GET', '/api/meta')).body.departments[0];
+  const refused = await owner('DELETE', `/api/departments/${used.id}`);
+  assert.equal(refused.status, 409);
+  assert.match(refused.body.error, /Move them to another department first/);
+  assert.equal((await owner('DELETE', `/api/departments/${made.body.id}`)).status, 200);
+  assert.ok(!(await owner('GET', '/api/meta')).body.departments.some((d: any) => d.id === made.body.id), 'gone');
 });
