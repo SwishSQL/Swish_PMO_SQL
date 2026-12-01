@@ -85,7 +85,12 @@ changesRouter.post(
     if (decision === 'resume' ? cr.status !== 'on_hold' : cr.status === 'on_hold' && decision === 'hold') throw new HttpError(409, decision === 'resume' ? 'This request is not on hold.' : 'This request is already on hold.');
     if (cr.requestedBy === req.user!.id) throw new HttpError(403, 'You cannot decide on your own request.');
     if (cr.stage === 'head') {
-      if ((await headOf(db, cr.projectId)) !== req.user!.id) throw new HttpError(403, 'The head of the project\'s department decides at this step.');
+      // A department left without an active head (the head left, or none is set) would hold the request forever:
+      // then a PMO approver decides in their place.
+      const head = await headOf(db, cr.projectId);
+      if (head !== req.user!.id && !(head === null && can(req, 'changes.approve'))) {
+        throw new HttpError(403, 'The head of the project\'s department decides at this step.');
+      }
     } else if (!can(req, 'changes.approve')) {
       throw new HttpError(403, 'Only the PMO gives the final approval of a change.');
     }
@@ -179,18 +184,43 @@ changesRouter.patch(
   }),
 );
 
-/** What waits for this person's decision: as head of a project's department, or as a PMO approver. */
+/**
+ * The open requests this person should see: those waiting for their decision (as head of a project's department,
+ * or as a PMO approver), and, for the PMO (approvers and edit-all), every other open request with the step it
+ * waits at and whom it waits for, so a request held up at a department head (or raised by the PMO itself) is seen.
+ */
 changesRouter.get(
   '/change-requests/pending',
   route(async (req, res) => {
     const pmo = can(req, 'changes.approve');
+    const watchAll = pmo || can(req, 'projects.edit_all');
     const { rows } = await db.query(
-      `${CHANGE_SELECT.replace('FROM change_requests c', ', p.code AS project_code, p.name AS project_name FROM change_requests c JOIN projects p ON p.id = c.project_id LEFT JOIN departments d ON d.id = p.department_id')}
-        WHERE c.status IN ('pending', 'on_hold') AND (c.requested_by <> $1 OR c.requested_by IS NULL) AND p.archived = 0
-          AND ((c.stage = 'head' AND d.head_user_id = $1) OR (c.stage = 'pmo' AND $2 = 1))
+      `${CHANGE_SELECT.replace(
+        'FROM change_requests c',
+        `, p.code AS project_code, p.name AS project_name, hu.name AS head_name, d.head_user_id
+           FROM change_requests c JOIN projects p ON p.id = c.project_id LEFT JOIN departments d ON d.id = p.department_id
+           LEFT JOIN users hu ON hu.id = d.head_user_id AND hu.active = 1`,
+      )}
+        WHERE c.status IN ('pending', 'on_hold') AND p.archived = 0
+          AND ($3 = 1 OR ((c.requested_by <> $1 OR c.requested_by IS NULL) AND ((c.stage = 'head' AND d.head_user_id = $1) OR (c.stage = 'pmo' AND $2 = 1))))
         ORDER BY c.requested_at`,
-      [req.user!.id, pmo],
+      [req.user!.id, pmo, watchAll],
     );
-    res.json(rows.map((r) => ({ ...mapChange(r), projectCode: r.project_code, projectName: r.project_name })));
+    res.json(
+      rows.map((r) => {
+        const c = mapChange(r);
+        const mine = c.requestedBy === req.user!.id;
+        // head_name is set only for an active head; without one a PMO approver decides the first step.
+        const canDecide = !mine && (c.stage === 'head' ? (r.head_name != null ? r.head_user_id === req.user!.id : pmo) : pmo);
+        return {
+          ...c,
+          projectCode: r.project_code,
+          projectName: r.project_name,
+          canDecide,
+          waitingFor: c.stage === 'head' ? (r.head_name ?? null) : null,
+          waitingSince: (c.stage === 'pmo' && c.headAt) || c.requestedAt,
+        };
+      }),
+    );
   }),
 );

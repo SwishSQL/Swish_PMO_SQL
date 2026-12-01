@@ -43,6 +43,22 @@ export function DepartmentsTab() {
     }
   };
 
+  const remove = async () => {
+    if (!draft?.id || !window.confirm(t('deptDeleteConfirm'))) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.del(`/api/departments/${draft.id}`);
+      await reloadMeta();
+      setDraft(null);
+      toast(t('deptDeleted'));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <>
       <div className="filters">
@@ -101,6 +117,12 @@ export function DepartmentsTab() {
           width={500}
           footer={
             <>
+              {draft.id && (
+                <button className="btn btn-ghost btn-danger" disabled={busy} onClick={remove} style={error ? undefined : { marginInlineEnd: 'auto' }}>
+                  <Trash size={14} aria-hidden />
+                  {t('delete')}
+                </button>
+              )}
               {error && (
                 <span className="field-error" role="alert" style={{ marginInlineEnd: 'auto', alignSelf: 'center' }}>
                   {error}
@@ -401,6 +423,7 @@ const LABELS: Record<string, [string, string]> = {
   'role.deleted': ['Deleted a role', 'حذف دورًا'],
   'department.created': ['Added a department', 'أضاف قسمًا'],
   'department.updated': ['Changed a department', 'عدّل قسمًا'],
+  'department.deleted': ['Deleted a department', 'حذف قسمًا'],
   'holiday.added': ['Added a holiday', 'أضاف عطلة رسمية'],
   'holiday.removed': ['Removed a holiday', 'أزال عطلة رسمية'],
   'backup.downloaded': ['Downloaded a backup', 'نزّل نسخة احتياطية'],

@@ -325,10 +325,12 @@ function ChangeDialog({ change: c, detail, canKeep, onClose, onChanged, onDelete
   const { t, lang } = useT();
   const { meta, can } = useApp();
   const toast = useToast();
-  const head = meta.departments.find((d) => d.id === detail.project.departmentId)?.headUserId ?? null;
+  const headId = meta.departments.find((d) => d.id === detail.project.departmentId)?.headUserId ?? null;
+  const head = headId !== null && meta.users.some((u) => u.id === headId && u.active) ? headId : null;
   const open = c.status === 'pending' || c.status === 'on_hold';
   const mine = c.requestedBy === meta.me.id;
-  const mayDecide = open && !mine && (c.stage === 'head' ? head === meta.me.id : can('changes.approve'));
+  // With no active head of the department, a PMO approver decides the first step in their place.
+  const mayDecide = open && !mine && (c.stage === 'head' ? head === meta.me.id || (head === null && can('changes.approve')) : can('changes.approve'));
   // A request that was never approved (a test, a duplicate) can go; an approved one applied changes and stays.
   const mayDelete = can('changes.approve') && c.status !== 'approved';
   const [note, setNote] = useState('');

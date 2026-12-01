@@ -691,6 +691,42 @@ metaRouter.patch(
   }),
 );
 
+/**
+ * Remove a department nobody uses: no project (archived ones too, since their history points at it) and no
+ * active account in it. Otherwise it says what to move first. Inactive accounts and staff directory entries lose
+ * the department; pending owner requests for it go.
+ */
+metaRouter.delete(
+  '/departments/:id',
+  manage,
+  route(async (req, res) => {
+    const id = idParam(req.params.id);
+    const { rows: cur } = await db.query('SELECT * FROM departments WHERE id = $1', [id]);
+    if (!cur[0]) throw new HttpError(404, 'Department not found.');
+    const { rows: used } = await db.query(
+      `SELECT (SELECT COUNT(*) FROM projects WHERE department_id = $1) AS projects,
+              (SELECT COUNT(*) FROM users WHERE department_id = $1 AND active = 1) AS people`,
+      [id],
+    );
+    const projects = Number(used[0].projects);
+    const people = Number(used[0].people);
+    if (projects || people) {
+      const what = [projects ? `${projects} project${projects === 1 ? '' : 's'}` : '', people ? `${people} active account${people === 1 ? '' : 's'}` : '']
+        .filter(Boolean)
+        .join(' and ');
+      throw new HttpError(409, `${cur[0].name} still has ${what}. Move them to another department first, then delete it.`);
+    }
+    await db.tx(async (q) => {
+      await q.query('UPDATE users SET department_id = NULL WHERE department_id = $1', [id]);
+      await q.query('UPDATE staff SET department_id = NULL WHERE department_id = $1', [id]);
+      await q.query('DELETE FROM owner_requests WHERE department_id = $1', [id]);
+      await q.query('DELETE FROM departments WHERE id = $1', [id]);
+      await logActivity(q, null, req.user!.id, 'department.deleted', { code: cur[0].code, name: cur[0].name });
+    });
+    res.json({ ok: true });
+  }),
+);
+
 // ---- Working calendar -------------------------------------------------------------
 // Official holidays, kept by the owner and system admins. Friday and Saturday need no rows.
 // A holiday of several days (Eid) is added as a range and stored one row a day.
