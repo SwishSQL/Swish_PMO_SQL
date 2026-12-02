@@ -60,6 +60,20 @@ export async function ladder(q: Queryable, taskId: number): Promise<(EscalationS
   ];
 }
 
+const ROLE_NAME: Record<EscalationStep['role'], string> = { pm: 'Project manager', program: 'Program manager', portfolio: 'Portfolio manager', pmo: 'PMO', ibe: 'IBE', ceo: 'CEO' };
+
+/** The steps between `from` and `to` (both left out) that were passed over because nobody is assigned to them. */
+export function skippedSteps<T extends { level: number; hasAccount: boolean }>(steps: T[], from: number, to: number): number[] {
+  return steps.filter((s) => s.level > from && s.level < to && !s.hasAccount).map((s) => s.level);
+}
+
+/** Says which steps were passed over, for the note and the notification: empty when none. */
+export function skippedNote<T extends { level: number; role: EscalationStep['role'] }>(steps: T[], skipped: number[]): string {
+  if (!skipped.length) return '';
+  const list = skipped.map((l) => `level ${l} (${ROLE_NAME[steps[l - 1]?.role ?? 'pm']})`).join(', ');
+  return `Skipped ${list}: nobody is assigned.`;
+}
+
 /** The next step above `from` that has someone on it (the top step when none has). */
 export function nextStep<T extends { level: number; hasAccount: boolean }>(steps: T[], from: number): T | null {
   return steps.find((s) => s.level > from && s.hasAccount) ?? (from < TOP ? steps[TOP - 1] : null);
@@ -107,13 +121,14 @@ export async function climbEscalations(today = todayIso()): Promise<{ reminded: 
     if (waited < (CLIMB_AFTER[level] ?? 2)) continue;
     const next = nextStep(steps, level);
     if (!next) continue;
-    const note = `Raised automatically: no response in ${waited} working days at level ${level} (${e.to_name}).`;
+    const skipped = skippedSteps(steps, level, next.level);
+    const note = [`Raised automatically: no response in ${waited} working days at level ${level} (${e.to_name}).`, skippedNote(steps, skipped)].filter(Boolean).join(' ');
     await db.tx(async (q) => {
       const { rows: made } = await q.query(
-        'INSERT INTO escalations (task_id, [level], raised_by, to_name, note) OUTPUT INSERTED.[level] VALUES ($1, $2, NULL, $3, $4)',
-        [e.task_id, next.level, next.name, note],
+        'INSERT INTO escalations (task_id, [level], raised_by, to_name, note, skipped) OUTPUT INSERTED.[level] VALUES ($1, $2, NULL, $3, $4, $5)',
+        [e.task_id, next.level, next.name, note, skipped.join(',') || null],
       );
-      await logActivity(q, e.project_id, null, 'escalation.raised', { taskId: e.task_id, name: e.name, level: made[0].level, to: next.name, by: 'Automatic escalation' });
+      await logActivity(q, e.project_id, null, 'escalation.raised', { taskId: e.task_id, name: e.name, level: made[0].level, to: next.name, by: 'Automatic escalation', skipped });
     });
     await notify(db, [...next.userIds, ...(await deciders(db, e.project_id))], {
       kind: 'escalation.raised',

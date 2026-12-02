@@ -500,6 +500,8 @@ GO
 
 -- A milestone the system keeps in every plan (closure_docs: the documents that prove the project is done).
 IF COL_LENGTH(N'dbo.tasks', N'system_key') IS NULL ALTER TABLE dbo.tasks ADD system_key NVARCHAR(450) NULL;
+-- The steps of the escalation ladder passed over because nobody is assigned to them (levels, comma-separated).
+IF COL_LENGTH(N'dbo.escalations', N'skipped') IS NULL ALTER TABLE dbo.escalations ADD skipped NVARCHAR(MAX) NULL;
 GO
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'tasks_system_key_idx' AND object_id = OBJECT_ID(N'dbo.tasks'))
 CREATE UNIQUE INDEX tasks_system_key_idx ON dbo.tasks(project_id, system_key) WHERE system_key IS NOT NULL;

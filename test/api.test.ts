@@ -2397,6 +2397,23 @@ test('the PMO sends an escalation straight to the executives; others raise the n
   assert.equal((await owner('POST', `/api/tasks/${ms.id}/escalations`, { level: 2 })).status, 400, 'not below what is already open');
 });
 
+test('steps with nobody assigned are skipped, and the escalation says so', async () => {
+  // Not linked to the plan: no program or portfolio manager, so levels 2 and 3 have nobody.
+  const mk = await owner('POST', '/api/projects', { name: 'No program', departmentId: ids.deptA, managerId: ids.pm, sponsor: 'Sponsor', startDate: sun, endDate: addDays(sun, 20), milestones: [{ name: 'Stuck', date: addDays(sun, 4) }] });
+  assert.equal(mk.status, 201, JSON.stringify(mk.body));
+  const ms = mk.body.tasks.find((t: any) => t.name === 'Stuck');
+  const first = await owner('POST', `/api/tasks/${ms.id}/escalations`, { note: 'Late' });
+  assert.equal(first.body.level, 1);
+  assert.deepEqual(first.body.skipped, []);
+  assert.equal((await owner('POST', `/api/tasks/${ms.id}/escalations`, { note: 'x', level: 2 })).status, 400, 'a step with nobody on it cannot be chosen');
+  const second = await owner('POST', `/api/tasks/${ms.id}/escalations`, { note: 'Still late' });
+  assert.equal(second.status, 201, JSON.stringify(second.body));
+  assert.equal(second.body.level, 4, 'straight to the PMO');
+  assert.deepEqual(second.body.skipped, [2, 3], 'the program and portfolio steps were skipped');
+  const note = (await pm('GET', '/api/notifications')).body.find((n: any) => n.kind === 'escalation.raised' && n.taskId === ms.id && n.data.level === 4);
+  assert.match(note?.data.note ?? '', /Skipped level 2 \(Program manager\), level 3 \(Portfolio manager\): nobody is assigned/);
+});
+
 test('a project waits for the projects it depends on: no progress, updates or baseline until they close', async () => {
   const mk = (name: string) => owner('POST', '/api/projects', { name, departmentId: ids.deptA, managerId: ids.pm, sponsor: 'Sponsor', startDate: sun, endDate: addDays(sun, 20), milestones: [{ name: `${name} step`, date: addDays(sun, 4) }] });
   const first = await mk('Goes first');

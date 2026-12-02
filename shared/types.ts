@@ -543,6 +543,8 @@ export interface Escalation {
   raisedAt: string;
   resolvedAt: string | null;
   resolvedBy: number | null;
+  /** The steps it went past because nobody is assigned to them. */
+  skipped: number[];
 }
 
 /** A name the plans mention: a person, a team or role, or an outside party. */

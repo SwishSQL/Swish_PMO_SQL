@@ -5,7 +5,7 @@ import { HttpError, canEditProject, canGovernProject, canViewProject, isMyTask, 
 import { mapDeadlineChange, mapEscalation } from '../mappers';
 import { logActivity, resync } from '../service';
 import { deciders, notify } from '../notify';
-import { climbEscalations, ladder, nextStep, TOP } from '../escalation';
+import { climbEscalations, ladder, nextStep, skippedNote, skippedSteps, TOP } from '../escalation';
 import { requirePermission } from '../auth';
 import { optDate } from '../validate';
 import { idParam, oneOf, optStr, str } from '../validate';
@@ -144,24 +144,30 @@ followupRouter.post(
     if (asked !== null) {
       if (!can(req, 'projects.edit_all')) throw new HttpError(403, 'Only the PMO sends an escalation straight to a higher step.');
       if (!Number.isInteger(asked) || asked <= open[0].n || asked > TOP) throw new HttpError(400, `Choose a step from ${open[0].n + 1} to ${TOP}.`);
+      // A step with nobody on it would reach nobody (the top one excepted: it is the last resort).
+      if (!steps[asked - 1].hasAccount && asked < TOP) throw new HttpError(400, `Nobody is assigned at level ${asked} (${steps[asked - 1].name}). Choose another step, or assign someone first.`);
       level = asked;
     }
+    // The steps passed over on the way because nobody is assigned to them, said on the escalation so everyone sees why.
+    // A step the PMO chose on purpose passes over the ones below it by choice, not for lack of someone.
+    const skipped = asked === null ? skippedSteps(steps, open[0].n, level) : [];
     if (level > 1 && !(await canGovernProject(req, task.projectId))) {
       throw new HttpError(403, 'It is already with the project manager. They raise it further if it needs to go higher.');
     }
     const step = steps[level - 1];
     const toName = step.name;
+    const why = skippedNote(steps, skipped);
     const { rows } = await db.query(
-      `INSERT INTO escalations (task_id, [level], raised_by, to_name, note) OUTPUT INSERTED.* VALUES ($1, $2, $3, $4, $5)`,
-      [taskId, level, req.user!.id, toName, note],
+      `INSERT INTO escalations (task_id, [level], raised_by, to_name, note, skipped) OUTPUT INSERTED.* VALUES ($1, $2, $3, $4, $5, $6)`,
+      [taskId, level, req.user!.id, toName, note, skipped.join(',') || null],
     );
-    await logActivity(db, task.projectId, req.user!.id, 'escalation.raised', { taskId, name: task.name, level: rows[0].level, to: toName });
+    await logActivity(db, task.projectId, req.user!.id, 'escalation.raised', { taskId, name: task.name, level: rows[0].level, to: toName, skipped });
     // The person it goes to (when the name is clearly one account) and whoever decides for the project.
     await notify(db, [...step.userIds, ...(await deciders(db, task.projectId))], {
       kind: 'escalation.raised',
       projectId: task.projectId,
       taskId,
-      data: { name: task.name, level: rows[0].level, to: toName, note, by: req.user!.name },
+      data: { name: task.name, level: rows[0].level, to: toName, note: [note, why].filter(Boolean).join(' ') || null, by: req.user!.name },
     }, req.user!.id);
     res.status(201).json(mapEscalation(rows[0]));
   }),
