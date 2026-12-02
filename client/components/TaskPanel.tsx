@@ -20,6 +20,9 @@ import { LearnMore } from './Tour';
 import { TaskAttachments } from './TaskAttachments';
 import { SearchSelect } from './SearchSelect';
 
+/** The role at each level of the escalation ladder (1 to 6). */
+const ESC_ROLES = ['pm', 'program', 'portfolio', 'pmo', 'ibe', 'ceo'] as const;
+
 interface Props {
   task: Task;
   tasks: Task[];
@@ -180,9 +183,15 @@ export function TaskPanel(p: Props) {
       await loadFollow(task.id);
       if (decision === 'reject') p.onReload();
     });
+  // The highest escalation still open, and the step the next one goes to by itself: the first above it with
+  // someone on it (the CEO when nobody is).
+  const escOpenAt = Math.max(0, ...escs.filter((e) => !e.resolvedAt).map((e) => e.level));
+  const escAutoNext = steps.find((s) => s.level > escOpenAt && s.hasAccount) ?? (escOpenAt < steps.length ? steps[steps.length - 1] : undefined);
   const raiseEscalation = () =>
     guarded(async () => {
-      await api.post(`/api/tasks/${task.id}/escalations`, { note: escNote.trim() || null, level: can('projects.edit_all') && escLevel ? escLevel : undefined });
+      // A step chosen by the PMO is sent as chosen; the usual next one is left to the server, which skips the empty steps.
+      const chosen = can('projects.edit_all') && escLevel && escLevel !== escAutoNext?.level ? escLevel : undefined;
+      await api.post(`/api/tasks/${task.id}/escalations`, { note: escNote.trim() || null, level: chosen });
       setEscLevel(null);
       setEscNote('');
       await loadFollow(task.id);
@@ -756,6 +765,11 @@ export function TaskPanel(p: Props) {
                       </strong>
                       <span className={`flag-chip ${e.resolvedAt ? '' : 'warn'}`}>{e.resolvedAt ? t('escClosed') : t('escOpen')}</span>
                     </div>
+                    {e.skipped.length > 0 && !(e.note ?? '').includes('Skipped level') && (
+                      <div className="muted" style={{ fontSize: 12.5 }}>
+                        {t('escSkipped', { list: e.skipped.map((l) => `${t('escLevel', { n: l })} (${t(`escRole_${ESC_ROLES[l - 1]}` as TKey)})`).join(', ') })}
+                      </div>
+                    )}
                     {e.note && (
                       <p>
                         <MentionText text={e.note} />
@@ -782,7 +796,7 @@ export function TaskPanel(p: Props) {
                     <li key={st.level} className={st.level <= openAt ? 'is-on' : st.level === openAt + 1 ? 'is-next' : ''}>
                       <span className="num">{st.level}</span>
                       <span>
-                        <strong>{st.name}</strong>
+                        <strong className={st.hasAccount ? '' : 'muted'}>{st.hasAccount ? st.name : t('escNobody')}</strong>
                         <small>{t(`escRole_${st.role}` as TKey)}</small>
                       </span>
                     </li>
@@ -792,11 +806,14 @@ export function TaskPanel(p: Props) {
             )}
             {steps.length > 0 && <div className="muted" style={{ fontSize: 12 }}>{t('escClimbNote')}</div>}
             {!ro && (() => {
-              const openAt = Math.max(0, ...escs.filter((e) => !e.resolvedAt).map((e) => e.level));
-              // The PMO may pick a higher step (straight to the executives, say); others raise the next one.
+              const openAt = escOpenAt;
+              // The PMO may pick a higher step (straight to the executives, say); others raise the next one. Steps
+              // with nobody on them are passed over, and the box says so.
               const pmo = can('projects.edit_all');
-              const pickAt = pmo && escLevel && escLevel > openAt ? escLevel : openAt + 1;
+              if (!escAutoNext) return null;
+              const pickAt = pmo && escLevel && escLevel > openAt ? escLevel : escAutoNext.level;
               const next = steps[pickAt - 1];
+              const passed = pickAt === escAutoNext.level ? steps.filter((s) => s.level > openAt && s.level < pickAt && !s.hasAccount) : [];
               // A team member raises the first step; whoever runs the project takes it further.
               if (!next) return null;
               if (openAt >= 1 && !p.canGovern) return <div className="muted" style={{ fontSize: 13 }}>{t('escWithManager')}</div>;
@@ -805,7 +822,7 @@ export function TaskPanel(p: Props) {
                   <div style={{ fontSize: 13.5 }}>
                     {pmo && steps.length - openAt > 1 && (
                       <select className="select" style={{ width: 'auto', marginBottom: 6 }} aria-label={t('escPickLevel')} value={pickAt} onChange={(e) => setEscLevel(Number(e.target.value))}>
-                        {steps.slice(openAt).map((st) => (
+                        {steps.slice(openAt).filter((st) => st.hasAccount || st.level === steps.length).map((st) => (
                           <option key={st.level} value={st.level}>
                             {t('escLevel', { n: st.level })} · {t(`escRole_${st.role}` as TKey)}
                           </option>
@@ -815,6 +832,11 @@ export function TaskPanel(p: Props) {
                     <div>
                     {t('escGoesTo')} <strong>{next.name}</strong> <span className="muted">({t(`escRole_${next.role}` as TKey)})</span>
                     </div>
+                    {passed.length > 0 && (
+                      <div className="muted" style={{ fontSize: 12.5, marginTop: 4 }}>
+                        {t('escSkipped', { list: passed.map((s) => `${t('escLevel', { n: s.level })} (${t(`escRole_${s.role}` as TKey)})`).join(', ') })}
+                      </div>
+                    )}
                     {!next.hasAccount && <div style={{ color: 'var(--warn)', fontSize: 12.5, marginTop: 4 }}>{t('escNoAccount')}</div>}
                   </div>
                   <Field label={t('escNote')}>

@@ -1,7 +1,7 @@
 import { db } from './db';
 import { loadCalendar } from './calendar';
 import { notify, deciders } from './notify';
-import { CLOSED_FOR_DEADLINE, ladder } from './escalation';
+import { CLOSED_FOR_DEADLINE, ladder, nextStep, skippedNote, skippedSteps } from './escalation';
 import { logActivity } from './service';
 import { reliable } from './insights';
 import { criticalPath } from '../shared/schedule';
@@ -109,11 +109,14 @@ export async function runAiPm(o: { now?: Date; force?: boolean; today?: string }
       const lateDays = m.due < today ? cal.workdays(addDays(m.due, 1), today) : 0;
       if (lateDays >= 2 && !m.escalated && (!m.last_update || m.last_update <= m.due)) {
         const steps = await ladder(db, m.id);
-        const note = `Raised by the AI project manager: ${lateDays} working days late with no update since its date.`;
-        await db.query('INSERT INTO escalations (task_id, level, raised_by, to_name, note) VALUES ($1, 1, NULL, $2, $3)', [m.id, steps[0].name, note]);
-        await logActivity(db, p.id, null, 'escalation.raised', { taskId: m.id, name: m.name, level: 1, to: steps[0].name, by: 'AI project manager' });
-        await notify(db, [...steps[0].userIds, ...(await deciders(db, p.id))], { kind: 'escalation.raised', projectId: p.id, taskId: m.id, data: { name: m.name, level: 1, to: steps[0].name, note, by: 'AI project manager' } });
-        await log(p.id, 'escalation', `Escalated "${m.name}" to ${steps[0].name}: ${lateDays} working days late, no update.`, m.id, m.assignee_id);
+        // The first step with someone on it (the project manager, unless the project has none with an account).
+        const first = nextStep(steps, 0)!;
+        const skipped = skippedSteps(steps, 0, first.level);
+        const note = [`Raised by the AI project manager: ${lateDays} working days late with no update since its date.`, skippedNote(steps, skipped)].filter(Boolean).join(' ');
+        await db.query('INSERT INTO escalations (task_id, level, raised_by, to_name, note, skipped) VALUES ($1, $2, NULL, $3, $4, $5)', [m.id, first.level, first.name, note, skipped.join(',') || null]);
+        await logActivity(db, p.id, null, 'escalation.raised', { taskId: m.id, name: m.name, level: first.level, to: first.name, by: 'AI project manager', skipped });
+        await notify(db, [...first.userIds, ...(await deciders(db, p.id))], { kind: 'escalation.raised', projectId: p.id, taskId: m.id, data: { name: m.name, level: first.level, to: first.name, note, by: 'AI project manager' } });
+        await log(p.id, 'escalation', `Escalated "${m.name}" to ${first.name}: ${lateDays} working days late, no update.`, m.id, m.assignee_id);
         out.escalations++;
         did.push(`escalated "${m.name}"`);
       }

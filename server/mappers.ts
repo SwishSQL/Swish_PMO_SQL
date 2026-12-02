@@ -272,5 +272,6 @@ export function mapEscalation(r: any): Escalation {
     raisedAt: new Date(r.raised_at).toISOString(),
     resolvedAt: r.resolved_at ? new Date(r.resolved_at).toISOString() : null,
     resolvedBy: r.resolved_by ?? null,
+    skipped: String(r.skipped ?? '').split(',').map(Number).filter((n) => Number.isInteger(n) && n > 0),
   };
 }
