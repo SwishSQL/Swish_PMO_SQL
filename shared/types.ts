@@ -121,6 +121,8 @@ export interface Initiative {
   dependency: string | null;
   /** The projects of the system linked to it (those this person can see). */
   projectIds: number[];
+  /** The project manager assigned to start it, while it has not started (null: anyone who may start plan projects). */
+  managerUserId: number | null;
 }
 
 export interface Dimension {

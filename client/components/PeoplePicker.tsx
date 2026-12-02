@@ -1,5 +1,6 @@
 import { useApp } from '../lib/app';
 import { useT } from '../lib/i18n';
+import { SearchSelect } from './SearchSelect';
 
 // Several people picked from the accounts (key stakeholders, say), kept as a comma-separated list of names so older
 // free-text entries still show; each one can be removed.
@@ -26,14 +27,14 @@ export function PeoplePicker({ value, onChange, disabled, label }: { value: stri
         </span>
       ))}
       {!disabled && (
-        <select className="select" style={{ width: 'auto', minWidth: 200 }} aria-label={label} value="" onChange={(e) => e.target.value && set([...list, e.target.value])}>
+        <SearchSelect people className="select" style={{ width: 'auto', minWidth: 200 }} aria-label={label} value="" onChange={(e) => e.target.value && set([...list, e.target.value])}>
           <option value="">{t('pp_add')}</option>
           {free.map((u) => (
             <option key={u.id} value={u.name}>
               {u.name}
             </option>
           ))}
-        </select>
+        </SearchSelect>
       )}
     </div>
   );

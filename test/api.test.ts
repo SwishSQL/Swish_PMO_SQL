@@ -1549,6 +1549,24 @@ test('the transformation plan: capabilities, dimensions and plan projects, with 
   assert.equal((await pm('POST', '/api/projects', { ...pmBody, initiativeId: undefined })).status, 403, 'outside the plan only heads and the PMO start projects');
   assert.deepEqual((await outsider('GET', '/api/transformation/open')).body, [], 'a team member is offered none');
 
+  // The PMO gives a plan project that has not started to a project manager: only they (or the PMO) start it.
+  const given = (await owner('GET', '/api/transformation/open')).body[0];
+  const assign = (who: any, userId: number | null) => who('PUT', `/api/transformation/initiatives/${given.id}/manager`, { userId });
+  assert.equal((await assign(pm, ids.pm)).status, 403, 'not a project manager\'s to give');
+  assert.equal((await assign(owner, ids.member)).status, 400, 'someone who cannot start projects');
+  assert.equal((await assign(owner, ids.head)).status, 200);
+  assert.ok((await head('GET', '/api/notifications')).body.some((n: any) => n.kind === 'plan.start' && n.data.name === given.name), 'they hear of it');
+  assert.ok(!(await pm('GET', '/api/transformation/open')).body.some((i: any) => i.id === given.id), 'not offered to the other project managers');
+  const givenBody = { name: given.name, initiativeId: given.id, departmentId: ids.deptA, sponsor: 'Sponsor', startDate: sun, endDate: addDays(sun, 30) };
+  assert.equal((await pm('POST', '/api/projects', givenBody)).status, 403, 'another project manager cannot start it');
+  assert.equal((await assign(owner, null)).status, 200, 'taken back');
+  assert.ok((await pm('GET', '/api/transformation/open')).body.some((i: any) => i.id === given.id), 'open to all again');
+  assert.equal((await assign(owner, ids.pm)).status, 200);
+  const byGiven = await pm('POST', '/api/projects', givenBody);
+  assert.equal(byGiven.status, 201, JSON.stringify(byGiven.body));
+  assert.equal(byGiven.body.project.managerId, ids.pm);
+  assert.equal((await assign(owner, ids.head)).status, 409, 'once started, its project has an owner');
+
   // A new version of the workbook updates the plan: new rows are added, existing ones take its values, nothing is lost.
   const ExcelJS = (await import('exceljs')).default;
   const wb = new ExcelJS.Workbook();

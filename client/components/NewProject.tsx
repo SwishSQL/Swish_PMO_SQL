@@ -16,6 +16,7 @@ import { DateInput } from './DateInput';
 import { SponsorSelect } from './SponsorSelect';
 import { PeoplePicker } from './PeoplePicker';
 import { LearnMore } from './Tour';
+import { SearchSelect } from './SearchSelect';
 
 // A project is created in six slides: who and when, then one slide per lifecycle stage with what that stage must
 // state and its milestones. A slide opens the next only when it is complete; the server checks the same rules.
@@ -32,6 +33,8 @@ const STAGE_KEY: Record<ProjectPhase, string> = {
 /** What a project started from a plan project begins with: its name, its link, and what the workbook says. */
 export interface ProjectPreset {
   initiativeId: number;
+  /** The project manager the plan project was given to: the owner by default. */
+  managerUserId?: number | null;
   name: string;
   description?: string | null;
   objective?: string | null;
@@ -42,7 +45,7 @@ export interface ProjectPreset {
   context?: string;
 }
 
-export function presetFrom(it: { id: number; name: string; outcome: string | null; outcomeKpi: string | null; target: string | null; completionCriteria: string | null; owner: string | null; baseline: string | null; startDate: string | null; targetCompletion: string | null; priority: string | null; type: string | null }): ProjectPreset {
+export function presetFrom(it: { id: number; name: string; outcome: string | null; outcomeKpi: string | null; target: string | null; completionCriteria: string | null; owner: string | null; baseline: string | null; startDate: string | null; targetCompletion: string | null; priority: string | null; type: string | null; managerUserId?: number | null }): ProjectPreset {
   const lines = [
     ['Plan project', it.name],
     ['Type', it.type],
@@ -58,6 +61,7 @@ export function presetFrom(it: { id: number; name: string; outcome: string | nul
   ].filter(([, v]) => v && String(v).trim()).map(([k, v]) => `${k}: ${v}`);
   return {
     initiativeId: it.id,
+    managerUserId: it.managerUserId ?? null,
     name: it.name,
     description: it.outcome,
     objective: it.outcome,
@@ -78,7 +82,8 @@ export function NewProjectDialog({ onClose, onCreated, preset }: { onClose: () =
   const [picked, setPicked] = useState<ProjectPreset | undefined>(preset);
   // Only the departments this person may start a project in; the owner defaults to that department's head.
   const allowed = planOnly ? meta.departments : meta.departments.filter((d) => canCreateIn(d.id));
-  const ownerFor = (departmentId: number) => (planOnly ? meta.me.id : meta.departments.find((d) => d.id === departmentId)?.headUserId ?? meta.me.id);
+  const ownerFor = (departmentId: number) =>
+    planOnly ? meta.me.id : (preset?.managerUserId ?? meta.departments.find((d) => d.id === departmentId)?.headUserId ?? meta.me.id);
   const quarter = meta.quarters.find((q) => q.id === quarterId);
   const firstDept = (allowed.find((d) => d.id === meta.me.departmentId) ?? allowed[0])?.id ?? 0;
   const [step, setStep] = useState(0);
@@ -204,7 +209,7 @@ export function NewProjectDialog({ onClose, onCreated, preset }: { onClose: () =
             </select>
           </Field>
           <Field label={t('manager')} hint={planOnly ? t('ownerIsYou') : t('ownerPickHint')}>
-            <select className="select" value={form.managerId} disabled={planOnly} onChange={(e) => set('managerId', Number(e.target.value))}>
+            <SearchSelect people className="select" value={form.managerId} disabled={planOnly} onChange={(e) => set('managerId', Number(e.target.value))}>
               {meta.users
                 .filter((u) => u.active)
                 .map((u) => (
@@ -212,7 +217,7 @@ export function NewProjectDialog({ onClose, onCreated, preset }: { onClose: () =
                     {u.name}
                   </option>
                 ))}
-            </select>
+            </SearchSelect>
           </Field>
           <Field label={t('sponsor')}>
             <SponsorSelect value={form.sponsor} onChange={(v) => set('sponsor', v)} />

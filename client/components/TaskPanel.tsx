@@ -18,6 +18,7 @@ import { MentionTextarea } from './MentionTextarea';
 import { MentionText } from './MentionText';
 import { LearnMore } from './Tour';
 import { TaskAttachments } from './TaskAttachments';
+import { SearchSelect } from './SearchSelect';
 
 interface Props {
   task: Task;
@@ -228,7 +229,7 @@ export function TaskPanel(p: Props) {
 
   const people = p.users.filter((u) => u.active).sort((a, b) => a.name.localeCompare(b.name));
   const personSelect = (value: string, onPick: (name: string | null) => void, label: string, empty: string) => (
-    <select className="select" aria-label={label} value={value} disabled={lockPlan} onChange={(e) => onPick(e.target.value || null)}>
+    <SearchSelect people className="select" aria-label={label} value={value} disabled={lockPlan} onChange={(e) => onPick(e.target.value || null)}>
       <option value="">{empty}</option>
       {value && !people.some((u) => u.name === value) && <option value={value}>{t('noAccountName', { n: value })}</option>}
       {people.map((u) => (
@@ -236,7 +237,7 @@ export function TaskPanel(p: Props) {
           {u.name}
         </option>
       ))}
-    </select>
+    </SearchSelect>
   );
   const coList = (task.coOwners ?? '')
     .split(/\s*[,،]\s*/)
@@ -549,11 +550,10 @@ export function TaskPanel(p: Props) {
               </select>
             </Field>
             <Field label={t('owner')}>
-              <select
+              {lockPlan && <SearchSelect people
                 className="select"
                 value={task.assigneeId ?? ''}
                 disabled={lockPlan}
-                hidden={!lockPlan}
                 onChange={(e) => {
                   const u = p.users.find((x) => x.id === Number(e.target.value));
                   p.onPatch({ assigneeId: u ? u.id : null, ownerName: u ? u.name : null });
@@ -567,7 +567,7 @@ export function TaskPanel(p: Props) {
                       {u.name}
                     </option>
                   ))}
-              </select>
+              </SearchSelect>}
               {!lockPlan && (
                 <OwnerPicker
                   task={task}

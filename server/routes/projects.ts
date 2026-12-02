@@ -172,15 +172,18 @@ projectsRouter.post(
     // A project manager starts a plan project nobody has started yet, in any department, and runs it.
     const planInitiative = optInt(b.initiativeId, 'Plan project');
     const fromPlan = !mayStart && can(req, 'projects.start_plan');
+    // A plan project given to a project manager is started by them (or by the PMO, the department head...), not another.
+    const assigned = planInitiative ? ((await db.query('SELECT manager_user_id FROM initiatives WHERE id = $1', [planInitiative])).rows[0]?.manager_user_id ?? null) : null;
     if (fromPlan) {
       if (!planInitiative) throw new HttpError(403, 'A project manager starts a project from the plan: choose the plan project it delivers.');
       if (!(await planNotStarted(planInitiative))) throw new HttpError(409, 'That plan project has already been started, or it is not on the plan.');
+      if (assigned && assigned !== req.user!.id) throw new HttpError(403, 'This plan project is given to another project manager to start. Ask the PMO.');
     } else if (!mayStart) {
       throw new HttpError(403, 'Only the head of a department starts a project, and only in their own department. Ask the department head, or the company owner.');
     }
-    // The owner is whoever the creator names; failing that the department head, failing that the creator. A project
-    // manager starting a plan project runs it themselves.
-    const managerId = fromPlan ? req.user!.id : optInt(b.managerId, 'Project owner') ?? dep[0].head_user_id ?? req.user!.id;
+    // The owner is whoever the creator names; failing that the project manager the plan project was given to, the
+    // department head, the creator. A project manager starting a plan project runs it themselves.
+    const managerId = fromPlan ? req.user!.id : optInt(b.managerId, 'Project owner') ?? assigned ?? dep[0].head_user_id ?? req.user!.id;
     // Every project has an owner, a department and a sponsor from the start.
     if (!String(b.sponsor ?? '').trim()) throw new HttpError(400, 'Name the project sponsor.');
     const milestones: { name: string; date: string; phase?: string }[] = Array.isArray(b.milestones) ? b.milestones : [];

@@ -58,6 +58,7 @@ import { DependsBar, DependsOnEditor } from '../components/ProjectDeps';
 import { MentionTextarea } from '../components/MentionTextarea';
 import { AiPmBar } from '../components/AiPm';
 import { LearnMore } from '../components/Tour';
+import { SearchSelect } from '../components/SearchSelect';
 
 type Plan = PlanState & { project: { startDate: string; endDate: string; progress: number } };
 
@@ -1067,14 +1068,14 @@ function RisksTab({ projectId, risks, canEdit, onChange }: { projectId: number; 
               </select>
             </Field>
             <Field label={t('owner')}>
-              <select className="select" value={editing.ownerId ?? ''} onChange={(e) => setEditing({ ...editing, ownerId: e.target.value ? Number(e.target.value) : null })}>
+              <SearchSelect people className="select" value={editing.ownerId ?? ''} onChange={(e) => setEditing({ ...editing, ownerId: e.target.value ? Number(e.target.value) : null })}>
                 <option value="">{t('unassigned')}</option>
                 {meta.users.filter((u) => u.active).map((u) => (
                   <option key={u.id} value={u.id}>
                     {u.name}
                   </option>
                 ))}
-              </select>
+              </SearchSelect>
             </Field>
             <Field label={t('dueDate')}>
               <DateInput className="input" value={editing.dueDate ?? ''} onChange={(e) => setEditing({ ...editing, dueDate: e.target.value || null })} />
@@ -1169,7 +1170,7 @@ function TeamTab({ detail, canEdit, onSaved }: { detail: ProjectDetail; canEdit:
       </div>
       {canEdit && (
         <div className="panel-body" style={{ display: 'flex', gap: 8, flexWrap: 'wrap', borderTop: '1px solid var(--line)' }}>
-          <select className="select" style={{ maxWidth: 280 }} value={adding} aria-label={t('addMember')} onChange={(e) => setAdding(e.target.value ? Number(e.target.value) : '')}>
+          <SearchSelect people className="select" style={{ maxWidth: 280 }} value={adding} aria-label={t('addMember')} onChange={(e) => setAdding(e.target.value ? Number(e.target.value) : '')}>
             <option value="">{t('addMember')}</option>
             {(() => {
               const free = meta.users.filter((u) => u.active && !members.some((m) => m.userId === u.id));
@@ -1195,7 +1196,7 @@ function TeamTab({ detail, canEdit, onSaved }: { detail: ProjectDetail; canEdit:
                 </>
               );
             })()}
-          </select>
+          </SearchSelect>
           <button
             className="btn"
             disabled={!adding}
@@ -1282,13 +1283,13 @@ function DetailsTab({
             </select>
           </Field>
           <Field label={t('manager')}>
-            <select className="select" disabled={roGov} value={form.managerId} onChange={(e) => set('managerId', Number(e.target.value))}>
+            <SearchSelect people className="select" disabled={roGov} value={form.managerId} onChange={(e) => set('managerId', Number(e.target.value))}>
               {meta.users.map((u) => (
                 <option key={u.id} value={u.id}>
                   {u.name}
                 </option>
               ))}
-            </select>
+            </SearchSelect>
           </Field>
           <Field label={t('sponsor')}>
             <SponsorSelect disabled={ro} value={form.sponsor ?? ''} onChange={(v) => set('sponsor', v)} />

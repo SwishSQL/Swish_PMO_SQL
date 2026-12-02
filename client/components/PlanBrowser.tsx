@@ -9,6 +9,7 @@ import { useT } from '../lib/i18n';
 import { fmtDate, projectName } from '../lib/format';
 import { spotlight, stagger } from '../lib/motion';
 import { Dialog, HealthBadge, Meter } from './ui';
+import { SearchSelect } from './SearchSelect';
 
 // The Portfolio, the way the PMO's Transformation Capabilities workbook reads: Capability > Dimension > plan
 // project > the projects of the system that deliver it > the project itself.
@@ -226,7 +227,10 @@ function StartProject({ it, big }: { it: Initiative; big?: boolean }) {
   const { t } = useT();
   const { meta, canCreateIn, can } = useApp();
   const [open, setOpen] = useState(false);
-  if (!meta.departments.some((d) => canCreateIn(d.id)) && !can('projects.start_plan')) return null;
+  const pmOnly = !meta.departments.some((d) => canCreateIn(d.id));
+  if (pmOnly && !can('projects.start_plan')) return null;
+  // Given to another project manager: theirs to start.
+  if (pmOnly && it.managerUserId && it.managerUserId !== meta.me.id) return null;
   return (
     <>
       <button className={`btn ${big ? 'btn-primary' : 'btn-sm'}`} onClick={(e) => (e.preventDefault(), setOpen(true))}>
@@ -238,9 +242,52 @@ function StartProject({ it, big }: { it: Initiative; big?: boolean }) {
   );
 }
 
+const STARTERS = ['projects.start_plan', 'projects.edit_all', 'projects.create', 'projects.assign'] as const;
+
+/**
+ * The project manager of a plan project that has not started: who will start it. The PMO and the program's (or
+ * portfolio's) manager choose them from the accounts; everyone else sees the name.
+ */
+function AssignPm({ it, mayAssign, onChanged }: { it: Initiative; mayAssign: boolean; onChanged?: () => void }) {
+  const { t } = useT();
+  const { meta } = useApp();
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const name = it.managerUserId ? (meta.users.find((u) => u.id === it.managerUserId)?.name ?? '') : '';
+  if (!mayAssign) return name ? <span className="tag">{t('planPm', { name })}</span> : null;
+  const save = async (v: string) => {
+    setBusy(true);
+    try {
+      await api.put(`/api/transformation/initiatives/${it.id}/manager`, { userId: v ? Number(v) : null });
+      toast(v ? t('planPmSaved') : t('planPmCleared'));
+      onChanged?.();
+    } catch (e) {
+      toast((e as Error).message, 'bad');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <SearchSelect people className="select select-sm plan-pm" style={{ width: 'auto', minWidth: 190 }} aria-label={t('planAssignPm')} disabled={busy} value={it.managerUserId ?? ''} onChange={(e) => save(e.target.value)}>
+      <option value="">{it.managerUserId ? t('planPmRemove') : t('planAssignPm')}</option>
+      {meta.users
+        // Only those who can start a project: project managers, department heads, the PMO.
+        .filter((u) => u.active && (u.id === it.managerUserId || STARTERS.some((p) => meta.roles.find((r) => r.id === u.roleId)?.permissions.includes(p))))
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map((u) => (
+          <option key={u.id} value={u.id}>
+            {it.managerUserId === u.id ? t('planPm', { name: u.name }) : u.name}
+          </option>
+        ))}
+    </SearchSelect>
+  );
+}
+
 /** The plan projects of a dimension, each with the system's projects that deliver it. */
-export function InitiativeList({ inits, byId, query }: { inits: Initiative[]; byId: Map<number, ProjectSummary>; query: string }) {
+export function InitiativeList({ inits, byId, query, managers = [], onChanged }: { inits: Initiative[]; byId: Map<number, ProjectSummary>; query: string; managers?: (number | null)[]; onChanged?: () => void }) {
   const { t, lang } = useT();
+  const { meta, can } = useApp();
+  const mayAssign = can('projects.edit_all') || managers.includes(meta.me.id);
   const q = query.trim().toLowerCase();
   const shown = inits.filter((i) => !q || i.name.toLowerCase().includes(q) || i.projectIds.some((id) => (byId.get(id)?.name ?? '').toLowerCase().includes(q)));
   const [emptyOpen, setEmptyOpen] = useState<Initiative | null>(null);
@@ -269,6 +316,7 @@ export function InitiativeList({ inits, byId, query }: { inits: Initiative[]; by
                 {it.owner && <span className="tag">{it.owner}</span>}
                 {it.targetCompletion && <span className="tag num">{it.targetCompletion}</span>}
                 {projects.length === 0 && <span className="tag muted">{t('planNotStarted')}</span>}
+                {projects.length === 0 && <AssignPm it={it} mayAssign={mayAssign} onChanged={onChanged} />}
                 {projects.length === 0 && <StartProject it={it} />}
               </div>
             </div>
@@ -344,6 +392,7 @@ export function InitiativeDetail({ it, byId, projects, onLinked }: { it: Initiat
       {linked.length === 0 && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
           <p className="muted" style={{ margin: 0 }}>{t('planNoProjects')}</p>
+          <AssignPm it={it} mayAssign={can('projects.edit_all')} onChanged={onLinked} />
           <StartProject it={it} big />
         </div>
       )}

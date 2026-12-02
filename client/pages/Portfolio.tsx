@@ -450,7 +450,7 @@ export function Portfolio({ path = [] }: { path?: string[] }) {
         </div>
       )}
       {showPlan && (level.kind === 'root' || level.kind === 'capability') && <GroupGrid plan={plan} level={level} byId={byId} query={query} />}
-      {level.kind === 'dimension' && where.dimension && <InitiativeList inits={where.dimension.initiatives} byId={byId} query={query} />}
+      {level.kind === 'dimension' && where.dimension && <InitiativeList inits={where.dimension.initiatives} byId={byId} query={query} managers={[where.dimension.managerUserId, where.capability?.managerUserId ?? null]} onChanged={reloadAll} />}
       {level.kind === 'initiative' && where.initiative && <InitiativeDetail it={where.initiative} byId={byId} projects={data} onLinked={reloadAll} />}
 
       {showProjects && (

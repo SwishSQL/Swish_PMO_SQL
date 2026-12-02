@@ -667,6 +667,8 @@ GO
 -- Portfolios (capabilities) and programs (dimensions) have a manager who watches the projects under them.
 IF COL_LENGTH(N'dbo.capabilities', N'manager_user_id') IS NULL ALTER TABLE dbo.capabilities ADD manager_user_id INT NULL CONSTRAINT fk_capabilities_manager FOREIGN KEY REFERENCES dbo.users(id);
 IF COL_LENGTH(N'dbo.dimensions', N'manager_user_id') IS NULL ALTER TABLE dbo.dimensions ADD manager_user_id INT NULL CONSTRAINT fk_dimensions_manager FOREIGN KEY REFERENCES dbo.users(id);
+-- The project manager given a plan project that has not started: they start it.
+IF COL_LENGTH(N'dbo.initiatives', N'manager_user_id') IS NULL ALTER TABLE dbo.initiatives ADD manager_user_id INT NULL CONSTRAINT fk_initiatives_manager FOREIGN KEY REFERENCES dbo.users(id);
 GO
 -- The named steps at the top of the escalation ladder: 'ibe' (Integrated Business Excellence) and 'ceo'.
 IF OBJECT_ID(N'dbo.ladder_roles', N'U') IS NULL
@@ -833,6 +835,7 @@ BEGIN
   UPDATE dbo.owner_requests SET decided_by = NULL WHERE decided_by IN (SELECT id FROM deleted);
   UPDATE dbo.capabilities SET manager_user_id = NULL WHERE manager_user_id IN (SELECT id FROM deleted);
   UPDATE dbo.dimensions SET manager_user_id = NULL WHERE manager_user_id IN (SELECT id FROM deleted);
+  UPDATE dbo.initiatives SET manager_user_id = NULL WHERE manager_user_id IN (SELECT id FROM deleted);
   UPDATE dbo.ladder_roles SET user_id = NULL WHERE user_id IN (SELECT id FROM deleted);
   UPDATE dbo.projects SET ai_pm_by = NULL WHERE ai_pm_by IN (SELECT id FROM deleted);
   UPDATE dbo.ai_pm_log SET user_id = NULL WHERE user_id IN (SELECT id FROM deleted);

@@ -192,6 +192,7 @@ function icon(kind: string) {
 /** Where a notification takes you. */
 export function link(n: Notification): string {
   if (n.kind === 'reminder.daily') return '#/my-work';
+  if (n.kind === 'plan.start') return `#/portfolio/d/${(n.data as any)?.dimensionId ?? ''}`;
   if (n.kind === 'owner.requested') return '#/assignments';
   if (n.kind === 'reminder.weekly') return '#/updates';
   if (n.kind.startsWith('change.') && n.projectId) return `#/projects/${n.projectId}/changes`;
@@ -248,6 +249,8 @@ export function text(n: Notification, t: T, lang: 'en' | 'ar'): string {
       return t('n_coowner', { by: d.by, name });
     case 'meeting.owner':
       return t(raw.kind === 'decision_needed' ? 'n_meetingDecide' : 'n_meetingAction', { by: d.by, name, project: d.project });
+    case 'plan.start':
+      return t('n_planStart', { by: d.by, name });
     case 'plan.manager':
       return t(raw.role === 'portfolio' ? 'n_portfolioManager' : 'n_programManager', { by: d.by, name });
     case 'department.head':

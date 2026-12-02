@@ -1,5 +1,6 @@
 import { useApp } from '../lib/app';
 import { useT } from '../lib/i18n';
+import { SearchSelect } from './SearchSelect';
 
 // The project sponsor, picked from the people with an account: executives and owners first, then department heads,
 // then everyone else. A name already written that is not an account (an older project, the assistant's draft)
@@ -15,7 +16,7 @@ export function SponsorSelect({ value, onChange, disabled }: { value: string; on
   const rest = active.filter((u) => !execs.includes(u) && !headList.includes(u));
   const known = active.some((u) => u.name === value);
   return (
-    <select className="select" value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)} aria-label={t('sponsor')}>
+    <SearchSelect people className="select" value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)} aria-label={t('sponsor')}>
       <option value="">{t('pickPerson')}</option>
       {value && !known && <option value={value}>{value}</option>}
       {[
@@ -33,6 +34,6 @@ export function SponsorSelect({ value, onChange, disabled }: { value: string; on
           </optgroup>
         ) : null,
       )}
-    </select>
+    </SearchSelect>
   );
 }

@@ -5,6 +5,7 @@ import { listProjects, logActivity } from '../service';
 import { importPlan, loadPlan, planLinks, readPlanWorkbook } from '../transformation';
 import { planScope } from '../planScope';
 import { notify } from '../notify';
+import { normalizePermissions } from '../../shared/permissions';
 
 // The transformation plan on the Portfolio: Capability > Dimension > plan project > the system's projects.
 export const transformationRouter = Router();
@@ -22,7 +23,9 @@ transformationRouter.get(
     const manages = (await db.query('SELECT TOP (1) 1 AS x FROM (SELECT 1 AS x FROM capabilities WHERE manager_user_id = $1 UNION ALL SELECT 1 FROM dimensions WHERE manager_user_id = $1) m', [req.user!.id])).rows.length > 0;
     // A project manager sees the plan projects nobody has started yet, to start one (and those of their projects).
     const starts = can(req, 'projects.start_plan');
-    if (!canManageAccounts(req) && !can(req, 'projects.edit_all') && !heads && !manages && !starts) return void res.json([]);
+    // The plan projects given to this person to start.
+    const { rows: mine } = await db.query('SELECT id FROM initiatives WHERE manager_user_id = $1', [req.user!.id]);
+    if (!canManageAccounts(req) && !can(req, 'projects.edit_all') && !heads && !manages && !starts && !mine.length) return void res.json([]);
     const visible = seesAllProjects(req) ? null : new Set((await listProjects(null, req.user!.id)).map((p) => p.id));
     const plan = await loadPlan(visible);
     // Outside the PMO: only the plan projects of their portfolios, programs and department.
@@ -32,6 +35,7 @@ transformationRouter.get(
       const { rows } = await db.query('SELECT i.id FROM initiatives i WHERE NOT EXISTS (SELECT 1 FROM projects p WHERE p.initiative_id = i.id AND p.archived = 0)');
       for (const r of rows) scope.add(r.id);
     }
+    for (const r of mine) scope.add(r.id);
     res.json(
       plan
         .map((c) => ({ ...c, dimensions: c.dimensions.map((d) => ({ ...d, initiatives: d.initiatives.filter((i) => scope.has(i.id)) })).filter((d) => d.initiatives.length > 0) }))
@@ -46,11 +50,58 @@ transformationRouter.get(
   route(async (req, res) => {
     if (!can(req, 'projects.start_plan') && !can(req, 'projects.edit_all')) return void res.json([]);
     const plan = await loadPlan(null);
+    // One given to a project manager is theirs to start: the others do not see it (the PMO sees all).
+    const all = can(req, 'projects.edit_all');
     res.json(
       plan.flatMap((c) =>
-        c.dimensions.flatMap((d) => d.initiatives.filter((i) => i.projectIds.length === 0).map((i) => ({ ...i, portfolio: c.name, program: d.name }))),
+        c.dimensions.flatMap((d) =>
+          d.initiatives
+            .filter((i) => i.projectIds.length === 0 && (all || i.managerUserId === null || i.managerUserId === req.user!.id))
+            .map((i) => ({ ...i, portfolio: c.name, program: d.name })),
+        ),
       ),
     );
+  }),
+);
+
+/**
+ * Gives a plan project that has not started to the project manager who will start it ({ userId }, or null to take it
+ * back): the PMO, or the manager of its program or portfolio. The person must be able to start plan projects.
+ */
+transformationRouter.put(
+  '/transformation/initiatives/:id/manager',
+  route(async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) throw new HttpError(404, 'Plan project not found.');
+    const { rows: cur } = await db.query(
+      `SELECT i.id, i.name, i.manager_user_id, i.dimension_id, d.name AS program, d.manager_user_id AS program_manager, c.manager_user_id AS portfolio_manager,
+              CASE WHEN EXISTS (SELECT 1 FROM projects p WHERE p.initiative_id = i.id AND p.archived = 0) THEN 1 ELSE 0 END AS started
+         FROM initiatives i JOIN dimensions d ON d.id = i.dimension_id JOIN capabilities c ON c.id = d.capability_id WHERE i.id = $1`,
+      [id],
+    );
+    const it = cur[0];
+    if (!it) throw new HttpError(404, 'Plan project not found.');
+    const me = req.user!.id;
+    if (!can(req, 'projects.edit_all') && it.program_manager !== me && it.portfolio_manager !== me) {
+      throw new HttpError(403, 'Only the PMO, or the manager of its program, gives a plan project to a project manager.');
+    }
+    if (it.started) throw new HttpError(409, 'This plan project has already started: its project has an owner.');
+    const userId = req.body?.userId ? Number(req.body.userId) : null;
+    if (userId !== null) {
+      const { rows: u } = await db.query('SELECT u.id, r.permissions FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = $1 AND u.active = 1', [userId]);
+      if (!u[0]) throw new HttpError(400, 'Choose an active person.');
+      const perms = normalizePermissions(u[0].permissions);
+      if (!['projects.start_plan', 'projects.edit_all', 'projects.create', 'projects.assign'].some((x) => perms.includes(x as any))) {
+        throw new HttpError(400, 'This person cannot start projects. Give them the project manager role first.');
+      }
+    }
+    if ((it.manager_user_id ?? null) === userId) return void res.json({ ok: true });
+    await db.query('UPDATE initiatives SET manager_user_id = $2 WHERE id = $1', [id, userId]);
+    await logActivity(db, null, me, 'plan.pm_assigned', { initiativeId: id, name: it.name, from: it.manager_user_id ?? null, to: userId });
+    if (userId && userId !== me) {
+      await notify(db, [userId], { kind: 'plan.start', data: { name: it.name, project: it.program, dimensionId: it.dimension_id, by: req.user!.name } }, me);
+    }
+    res.json({ ok: true });
   }),
 );
 
