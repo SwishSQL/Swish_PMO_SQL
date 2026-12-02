@@ -3,6 +3,7 @@ import type { OwnerRequest, StaffMember, Task, User } from '../../shared/types';
 import { api } from '../api';
 import { useApp, useLoad, useToast } from '../lib/app';
 import { useT } from '../lib/i18n';
+import { SearchSelect } from './SearchSelect';
 
 // The owner of a milestone, for whoever runs the project. People of the project's department are given it at once;
 // anyone else is asked for: a department (its head picks), a named person (their head approves), or someone without
@@ -84,7 +85,7 @@ export function OwnerPicker({
 
   return (
     <div style={{ display: 'grid', gap: 6 }}>
-      <select className="select" value={task.assigneeId ? `u:${task.assigneeId}` : ''} disabled={disabled || busy} aria-label={t('owner')} onChange={(e) => choose(e.target.value)}>
+      <SearchSelect people className="select" value={task.assigneeId ? `u:${task.assigneeId}` : ''} disabled={disabled || busy} aria-label={t('owner')} onChange={(e) => choose(e.target.value)}>
         <option value="">{t('unassigned')}</option>
         <optgroup label={pmo ? t('op_everyone') : t('op_yourDept')}>
           {ownDept.map((u) => (
@@ -106,7 +107,7 @@ export function OwnerPicker({
         <optgroup label={t('op_notInSystem')}>
           <option value="new:0">{t('op_someoneNew')}</option>
         </optgroup>
-      </select>
+      </SearchSelect>
       {pending && (
         <div className="owner-pending" role="status">
           <span>

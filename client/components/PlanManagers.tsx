@@ -4,6 +4,7 @@ import { Dialog, Field } from './ui';
 import { api } from '../api';
 import { useApp, useLoad, useToast } from '../lib/app';
 import { useT } from '../lib/i18n';
+import { SearchSelect } from './SearchSelect';
 
 // Who leads a portfolio (capability) or a program (dimension): shown to everyone who sees the plan, picked by the PMO.
 // They watch: they see the projects underneath and receive escalations at their step of the ladder.
@@ -32,7 +33,7 @@ export function PlanManagerCard({ kind, id, userId, onChanged }: { kind: 'capabi
       <div>
         <div className="plan-manager-label">{label}</div>
         {can('projects.edit_all') ? (
-          <select className="select" disabled={busy} aria-label={label} value={userId ?? ''} onChange={(e) => save(e.target.value ? Number(e.target.value) : null)}>
+          <SearchSelect people className="select" disabled={busy} aria-label={label} value={userId ?? ''} onChange={(e) => save(e.target.value ? Number(e.target.value) : null)}>
             <option value="">{t('pp_notSet')}</option>
             {meta.users
               .filter((u) => u.active)
@@ -42,7 +43,7 @@ export function PlanManagerCard({ kind, id, userId, onChanged }: { kind: 'capabi
                   {u.name}
                 </option>
               ))}
-          </select>
+          </SearchSelect>
         ) : (
           <strong>{person?.name ?? t('pp_notSet')}</strong>
         )}
@@ -76,14 +77,14 @@ export function LadderRoles() {
           {(['ibe', 'ceo'] as const).map((k) => (
             <label key={k} className="field">
               <span>{t(k === 'ibe' ? 'escRole_ibe' : 'escRole_ceo')}</span>
-              <select className="select" value={data[k] ?? ''} onChange={(e) => save(k, e.target.value)}>
+              <SearchSelect people className="select" value={data[k] ?? ''} onChange={(e) => save(k, e.target.value)}>
                 <option value="">{t('pp_notSet')}</option>
                 {people.map((u) => (
                   <option key={u.id} value={u.id}>
                     {u.name}
                   </option>
                 ))}
-              </select>
+              </SearchSelect>
             </label>
           ))}
         </div>
@@ -156,7 +157,7 @@ export function AddProgramButton({ capabilityId, capabilityName, onAdded }: { ca
               <input className="input" autoFocus value={name} maxLength={160} dir="auto" onChange={(e) => (setName(e.target.value), setError(null))} />
             </Field>
             <Field label={t('pp_programManager')} hint={t('ap_managerHint')} className="span-2">
-              <select className="select" value={manager} onChange={(e) => setManager(e.target.value)}>
+              <SearchSelect people className="select" value={manager} onChange={(e) => setManager(e.target.value)}>
                 <option value="">{t('pp_notSet')}</option>
                 {meta.users
                   .filter((u) => u.active)
@@ -166,7 +167,7 @@ export function AddProgramButton({ capabilityId, capabilityName, onAdded }: { ca
                       {u.name}
                     </option>
                   ))}
-              </select>
+              </SearchSelect>
             </Field>
           </div>
         </Dialog>

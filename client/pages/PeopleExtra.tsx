@@ -10,6 +10,7 @@ import { deptName, fmtDate, fmtDateTime } from '../lib/format';
 import { stagger } from '../lib/motion';
 import { Dialog, ErrorState, Field, deptColor } from '../components/ui';
 import { DateInput } from '../components/DateInput';
+import { SearchSelect } from '../components/SearchSelect';
 
 // ---- Departments ----------------------------------------------------------------
 // The tracker's Departments page: each department with its head. Names in both languages are editable;
@@ -145,7 +146,7 @@ export function DepartmentsTab() {
               <input className="input" dir="rtl" value={draft.nameAr ?? ''} onChange={(e) => setDraft({ ...draft, nameAr: e.target.value })} />
             </Field>
             <Field label={t('deptHeadAccount')} hint={t('deptHeadHint')} className="span-2">
-              <select
+              <SearchSelect people
                 className="select"
                 value={draft.headUserId ?? ''}
                 onChange={(e) => setDraft({ ...draft, headUserId: e.target.value ? Number(e.target.value) : null })}
@@ -158,7 +159,7 @@ export function DepartmentsTab() {
                       {u.name}
                     </option>
                   ))}
-              </select>
+              </SearchSelect>
             </Field>
             {draft.headUserId == null && (
               <Field label={t('deptHead')} className="span-2">
@@ -499,14 +500,14 @@ export function ActivityTab() {
             </option>
           ))}
         </select>
-        <select className="select" style={{ width: 'auto' }} aria-label={t('activityUser')} value={user} onChange={(e) => (setUser(e.target.value), setPage(1))}>
+        <SearchSelect people className="select" style={{ width: 'auto' }} aria-label={t('activityUser')} value={user} onChange={(e) => (setUser(e.target.value), setPage(1))}>
           <option value="">{t('activityAnyone')}</option>
           {meta.users.map((u) => (
             <option key={u.id} value={u.id}>
               {u.name}
             </option>
           ))}
-        </select>
+        </SearchSelect>
         <DateInput className="input" style={{ width: 'auto' }} aria-label={t('activityFrom')} value={from} onChange={(e) => (setFrom(e.target.value), setPage(1))} />
         <DateInput className="input" style={{ width: 'auto' }} aria-label={t('activityTo')} value={to} onChange={(e) => (setTo(e.target.value), setPage(1))} />
         {(group || user || from || to) && (

@@ -195,6 +195,7 @@ export async function loadPlan(visible: Set<number> | null): Promise<Capability[
             parentInitiative: x.parent_initiative,
             dependency: x.dependency,
             projectIds: byInitiative.get(x.id) ?? [],
+            managerUserId: x.manager_user_id ?? null,
           })),
       })),
   }));

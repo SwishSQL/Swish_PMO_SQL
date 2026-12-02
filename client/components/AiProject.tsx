@@ -13,6 +13,7 @@ import { DateInput } from './DateInput';
 import type { ProjectPreset } from './NewProject';
 import { SponsorSelect } from './SponsorSelect';
 import { PeoplePicker } from './PeoplePicker';
+import { SearchSelect } from './SearchSelect';
 
 interface Turn {
   role: 'user' | 'assistant';
@@ -290,7 +291,7 @@ export function AiProjectDialog({ onClose, onCreated, preset }: { onClose: () =>
               </select>
             </Field>
             <Field label={t('manager')} hint={planOnly ? t('ownerIsYou') : t('aiOwnerHint')}>
-              <select className="select" value={planOnly ? meta.me.id : draft.ownerId || ''} disabled={planOnly} onChange={(e) => set('ownerId', Number(e.target.value))}>
+              <SearchSelect people className="select" value={planOnly ? meta.me.id : draft.ownerId || ''} disabled={planOnly} onChange={(e) => set('ownerId', Number(e.target.value))}>
                 <option value="">{t('aiOwnerDefault')}</option>
                 {meta.users
                   .filter((u) => u.active)
@@ -299,7 +300,7 @@ export function AiProjectDialog({ onClose, onCreated, preset }: { onClose: () =>
                       {u.name}
                     </option>
                   ))}
-              </select>
+              </SearchSelect>
             </Field>
             <Field label={t('start')}>
               <DateInput className="input" value={draft.startDate} onChange={(e) => set('startDate', e.target.value)} />

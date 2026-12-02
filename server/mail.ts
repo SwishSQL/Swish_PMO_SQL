@@ -69,10 +69,16 @@ export async function sendMail(to: string, subject: string, text: string, html: 
 
 /** The email for a project or a task given to someone. */
 export function assignmentEmail(
-  kind: 'task.assigned' | 'project.owner' | 'project.assigned',
+  kind: 'task.assigned' | 'project.owner' | 'project.assigned' | 'plan.start',
   p: { who: string; by: string; project: string; code: string; name: string; url: string },
 ): { subject: string; text: string; html: string } {
   const first = p.who.split(/\s+/)[0] || p.who;
+  if (kind === 'plan.start') {
+    return layout(first, `${p.by} gave you the plan project "${p.name}" to start. Open it on the Portfolio and press Create project: you will own the project.`, p.url, 'SWiSH PMO: a plan project for you to start', {
+      title: 'A plan project to start',
+      rows: [['Plan project', p.name], ['Program', p.project], ['Given by', p.by]],
+    });
+  }
   const proj = `${p.code ? p.code + ' ' : ''}${p.project}`.trim();
   const news =
     kind === 'task.assigned'
