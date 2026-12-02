@@ -93,6 +93,36 @@ export function assignmentEmail(
   return layout(first, news, p.url, subject, { title, rows });
 }
 
+/** A request that has waited too long: the reminder to whoever it waits for, or the news to the step above. */
+export function requestEmail(p: {
+  who: string;
+  kind: 'request.reminder' | 'request.escalated';
+  what: string;
+  code: string;
+  name: string;
+  project: string;
+  days: number;
+  step: string;
+  to: string;
+  waitingFor: string;
+  url: string;
+}): { subject: string; text: string; html: string } {
+  const first = p.who.split(/\s+/)[0] || p.who;
+  const label = p.what === 'change' ? `change request ${p.code}` : p.what === 'deadline' ? 'request to move a deadline' : 'request to close the project';
+  const news =
+    p.kind === 'request.reminder'
+      ? `The ${label} in ${p.project} has waited ${p.days} working days for your decision.`
+      : p.step === 'final' && p.what === 'change' && p.waitingFor !== 'PMO'
+        ? `The ${label} in ${p.project} has waited ${p.days} working days for ${p.waitingFor}. The PMO may now decide in their place.`
+        : `The ${label} in ${p.project} has waited ${p.days} working days for ${p.waitingFor}. It is raised to you to follow up.`;
+  const subject = p.kind === 'request.reminder' ? 'SWiSH PMO: a request waits for your decision' : 'SWiSH PMO: a request has waited too long';
+  return layout(first, news, p.url, subject, {
+    title: p.kind === 'request.reminder' ? 'Waiting for your decision' : 'A request has waited too long',
+    rows: [['Request', p.name], ['Project', p.project], ['Waiting for', p.waitingFor], ['Working days', String(p.days)]],
+    tone: 'decision',
+  });
+}
+
 /**
  * The shared look of an event email: the dark header with its title, the greeting, the news in a callout, the
  * details in a card, a button, and how to stop them. The plain-text part says the same in sentences.

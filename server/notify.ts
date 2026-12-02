@@ -5,7 +5,7 @@
 
 import type { Queryable } from './db';
 import { db } from './db';
-import { appBase, assignmentEmail, eventEmail, mailEnabled, sendMail, weeklyEmail } from './mail';
+import { appBase, assignmentEmail, eventEmail, mailEnabled, requestEmail, sendMail, weeklyEmail } from './mail';
 import { aiEnabled, draftDigest } from './ai';
 import { briefingEmail } from './briefingEmail';
 import type { BriefingData } from './briefingEmail';
@@ -39,6 +39,8 @@ export type NotificationKind =
   | 'meeting.owner'
   | 'plan.manager'
   | 'plan.start'
+  | 'request.reminder'
+  | 'request.escalated'
   | 'department.head'
   | 'ladder.role'
   | 'project.sponsor'
@@ -81,7 +83,7 @@ export async function notify(q: Queryable, userIds: (number | null | undefined)[
 }
 
 /** What is also sent by email: work given to someone, and what waits for their decision. */
-const EMAILED = new Set<NotificationKind>(['task.assigned', 'project.owner', 'project.assigned', 'deadline.pending', 'closure.requested', 'change.pending', 'plan.start']);
+const EMAILED = new Set<NotificationKind>(['task.assigned', 'project.owner', 'project.assigned', 'deadline.pending', 'closure.requested', 'change.pending', 'plan.start', 'request.reminder', 'request.escalated']);
 
 /**
  * Email the same news to the people who have not switched it off. It never holds up or fails the request that
@@ -96,11 +98,12 @@ async function emailNote(ids: number[], note: Note): Promise<void> {
     if (!people.length) return;
     const { rows: pr } = note.projectId ? await db.query('SELECT code, name FROM projects WHERE id = $1', [note.projectId]) : { rows: [] as any[] };
     const base = appBase();
-    const url = base && note.kind === 'plan.start' ? `${base}/#/portfolio/d/${note.data.dimensionId}` : base && note.projectId ? `${base}/#/projects/${note.projectId}/${note.kind.startsWith('change.') ? 'changes' : `plan${note.taskId ? `?task=${note.taskId}` : ''}`}` : '';
+    const url = base && note.kind === 'plan.start' ? `${base}/#/portfolio/d/${note.data.dimensionId}` : base && note.projectId ? `${base}/#/projects/${note.projectId}/${note.kind.startsWith('change.') || note.data.what === 'change' ? 'changes' : `plan${note.taskId ? `?task=${note.taskId}` : ''}`}` : '';
     const d = note.data;
     for (const p of people) {
       const common = { who: p.name as string, by: String(d.by ?? ''), code: String(pr[0]?.code ?? ''), url };
-      const mail =
+      const mail = note.kind === 'request.reminder' || note.kind === 'request.escalated'
+        ? requestEmail({ ...common, kind: note.kind, what: String(d.what ?? ''), name: String(d.name ?? ''), project: String(d.project ?? ''), days: Number(d.days ?? 0), step: String(d.step ?? ''), to: String(d.to ?? ''), waitingFor: String(d.waitingFor ?? '') }) :
         note.kind === 'deadline.pending' || note.kind === 'closure.requested' || note.kind === 'change.pending'
           ? eventEmail(note.kind, {
               ...common,
@@ -304,6 +307,9 @@ export function startReminderJob(): void {
     void import('./aipm')
       .then((m) => m.runAiPm())
       .catch((e) => console.error(`[aipm] the AI project manager failed: ${(e as Error).message}`));
+    void import('./requests')
+      .then((m) => m.followUpRequests())
+      .catch((e) => console.error(`[requests] following up the requests failed: ${(e as Error).message}`));
     void import('./escalation')
       .then((m) => m.climbEscalations())
       .catch((e) => console.error(`[escalation] the automatic climb failed: ${(e as Error).message}`));

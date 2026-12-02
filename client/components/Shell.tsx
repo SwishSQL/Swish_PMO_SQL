@@ -25,6 +25,7 @@ import {
   TreeStructure,
   ChartLine,
   Question,
+  ListChecks,
 } from '@phosphor-icons/react';
 import { diffDays, spanDays } from '../../shared/dates';
 import { useApp } from '../lib/app';
@@ -239,6 +240,8 @@ export function Shell({
   if (leads) links.push({ key: 'milestones', href: '#/milestones', label: t('milestonesPage'), icon: FlagBanner, match: ['milestones'] });
   if (can('report.view')) links.push({ key: 'report', href: '#/report', label: t('report'), icon: ChartLineUp, match: ['report'] });
   links.push({ key: 'my-work', href: '#/my-work', label: t('myWork'), icon: CheckSquare, match: ['my-work'] });
+  if (can('projects.edit_all') || can('changes.approve') || can('projects.approve_close') || meta.canManageUsers)
+    links.push({ key: 'follow-up', href: '#/follow-up', label: t('fu_title'), icon: ListChecks, match: ['follow-up'] });
   if (can('projects.edit_all')) links.push({ key: 'insights', href: '#/insights', label: t('in_title'), icon: ChartLine, match: ['insights'] });
   if (meta.canManageUsers) {
     links.push({ key: 'people', href: '#/people', label: t('people'), icon: UsersThree, match: ['people'] });

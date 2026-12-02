@@ -13,6 +13,7 @@ import { ALL_DATES, DateRange, inRange } from '../components/DateRange';
 import { TaskPanelHost } from '../components/TaskPanelHost';
 import type { Range } from '../components/DateRange';
 import { LearnMore } from '../components/Tour';
+import { MyRequests } from '../components/MyRequests';
 
 type WorkItem = Task & { projectCode: string; projectName: string; projectNameAr: string | null; role: 'owner' | 'coOwner' };
 
@@ -84,6 +85,7 @@ export function MyWork() {
         </div>
       </div>
       {opened && <TaskPanelHost key={`${opened.item.id}-${opened.preset ?? ''}`} projectId={opened.item.projectId} taskId={opened.item.id} preset={opened.preset} onClose={() => setOpened(null)} onChanged={reload} />}
+      <MyRequests />
       {data.some((x) => x.kind === 'milestone') && <MsLegend />}
       {data.length === 0 ? (
         <div className="panel">
