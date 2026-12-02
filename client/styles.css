@@ -5795,3 +5795,22 @@ mark.mention { background: color-mix(in oklab, var(--accent, #0f766e) 16%, trans
   padding: 3px 8px;
   font-size: 13px;
 }
+
+/* Follow-up page */
+.fu-kpis { display: flex; flex-wrap: wrap; gap: 10px; margin: 16px 0; }
+.fu-warn { color: var(--warn); }
+.fu-bad { color: var(--bad); }
+.fu-count { margin-inline-start: 6px; padding: 0 7px; border-radius: 999px; background: var(--surface-2, rgb(127 127 127 / 0.14)); font-size: 12px; }
+.fu-check { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; cursor: pointer; }
+.fu-table td { vertical-align: top; }
+.fu-row-raised td:first-child { box-shadow: inset 3px 0 0 var(--bad); }
+.fu-state { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; margin-inline-start: 6px; }
+.fu-table .fu-state { margin-inline-start: 0; }
+.fu-on_time { background: rgb(34 160 90 / 0.12); color: var(--ok); }
+.fu-reminded { background: rgb(200 140 0 / 0.14); color: var(--warn); }
+.fu-escalated, .fu-final { background: rgb(210 50 50 / 0.12); color: var(--bad); }
+.fu-hold { background: var(--surface-2, rgb(127 127 127 / 0.14)); color: var(--ink-2); }
+.fu-sla { margin-top: 20px; padding: 16px; }
+.fu-sla-row { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin-top: 10px; }
+.wait-line { display: inline; }
+.my-requests { margin-bottom: 16px; }

@@ -25,6 +25,7 @@ import { Portfolio } from './pages/Portfolio';
 import { MyWork } from './pages/MyWork';
 import { Assignments } from './pages/Assignments';
 import { Insights } from './pages/Insights';
+import { FollowUp } from './pages/FollowUp';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { installFreshVersion, lazyPage } from './lib/fresh';
 
@@ -141,6 +142,9 @@ function App() {
         break;
       case 'assignments':
         page = <Assignments />;
+        break;
+      case 'follow-up':
+        page = meta.permissions.includes('projects.edit_all') || meta.permissions.includes('changes.approve') || meta.permissions.includes('projects.approve_close') || meta.canManageUsers ? <FollowUp /> : <Portfolio />;
         break;
       case 'insights':
         page = meta.permissions.includes('projects.edit_all') ? <Insights /> : <Portfolio />;

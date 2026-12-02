@@ -667,3 +667,59 @@ export interface MyAction {
   by?: string;
   excerpt?: string;
 }
+
+/** Working days a request may wait: a reminder, then the step above is told, then the last step. */
+export interface RequestSla {
+  remind: number;
+  escalate: number;
+  final: number;
+}
+
+/** A request waiting for someone's decision, on the PMO's Follow-up page and in My requests. */
+export interface FollowUpRequest {
+  kind: 'change' | 'deadline' | 'closure';
+  id: number;
+  code: string;
+  title: string;
+  projectId: number;
+  projectCode: string;
+  projectName: string;
+  departmentId: number;
+  taskId: number | null;
+  requestedBy: number | null;
+  requestedByName: string | null;
+  requestedAt: string;
+  /** Where it waits: 'head' (department head), 'pmo', or 'pm' (the project manager, for a deadline move). */
+  stage: 'head' | 'pmo' | 'pm';
+  onHold: boolean;
+  waitingFor: string;
+  waitingSince: string;
+  /** Working days waited at this step. */
+  days: number;
+  state: 'on_time' | 'reminded' | 'escalated' | 'final';
+  /** Who has been told because it waited too long (null while on time or only reminded). */
+  escalatedTo: string | null;
+}
+
+export interface FollowUpEscalation {
+  id: number;
+  taskId: number;
+  taskName: string;
+  taskCode: string;
+  dueDate: string;
+  projectId: number;
+  projectCode: string;
+  projectName: string;
+  departmentId: number;
+  level: number;
+  toName: string;
+  note: string | null;
+  raisedAt: string;
+  days: number;
+}
+
+export interface FollowUp {
+  sla: RequestSla;
+  requests: FollowUpRequest[];
+  escalations: FollowUpEscalation[];
+}

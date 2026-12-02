@@ -671,6 +671,14 @@ IF COL_LENGTH(N'dbo.dimensions', N'manager_user_id') IS NULL ALTER TABLE dbo.dim
 IF COL_LENGTH(N'dbo.initiatives', N'manager_user_id') IS NULL ALTER TABLE dbo.initiatives ADD manager_user_id INT NULL CONSTRAINT fk_initiatives_manager FOREIGN KEY REFERENCES dbo.users(id);
 GO
 -- The named steps at the top of the escalation ladder: 'ibe' (Integrated Business Excellence) and 'ceo'.
+-- Settings the PMO changes in the app (such as how long a request may wait), one row each, the value as JSON.
+IF OBJECT_ID(N'dbo.app_settings', N'U') IS NULL
+CREATE TABLE dbo.app_settings (
+  [key]  NVARCHAR(200) NOT NULL CONSTRAINT pk_app_settings PRIMARY KEY,
+  value  NVARCHAR(MAX) NOT NULL
+);
+GO
+
 IF OBJECT_ID(N'dbo.ladder_roles', N'U') IS NULL
 CREATE TABLE dbo.ladder_roles (
   [key]    NVARCHAR(450) NOT NULL CONSTRAINT pk_ladder_roles PRIMARY KEY,

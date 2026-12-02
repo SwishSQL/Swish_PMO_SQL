@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Check, ClockCounterClockwise, Lock, Plus, Trash, X } from '@phosphor-icons/react';
-import type { ChangeArea, ChangeRequest, ProjectDetail, ProposedChanges } from '../../shared/types';
+import type { ChangeArea, ChangeRequest, FollowUpRequest, ProjectDetail, ProposedChanges, RequestSla } from '../../shared/types';
 import { api } from '../api';
 import { useApp, useLoad, useToast } from '../lib/app';
 import { useT } from '../lib/i18n';
@@ -320,6 +320,18 @@ function NewChangeDialog({ detail, onClose, onCreated }: { detail: ProjectDetail
   );
 }
 
+/** Who a waiting request waits for, for how many working days, and whether it has been raised. */
+export function WaitLine({ w }: { w: FollowUpRequest }) {
+  const { t } = useT();
+  return (
+    <span className={`wait-line wait-${w.state}`}>
+      {w.onHold ? t('fu_onHold') : t('fu_waitingFor', { who: w.waitingFor, n: w.days })}
+      {!w.onHold && w.state !== 'on_time' && <span className={`fu-state fu-${w.state}`}>{t(`fu_state_${w.state}` as TKey)}</span>}
+      {w.escalatedTo && <span className="muted"> · {t('fu_raisedTo', { who: w.escalatedTo })}</span>}
+    </span>
+  );
+}
+
 /** One request: what it asks, what it would change, its approvals, and the change log's follow-up. */
 function ChangeDialog({ change: c, detail, canKeep, onClose, onChanged, onDeleted }: { change: ChangeRequest; detail: ProjectDetail; canKeep: boolean; onClose: () => void; onChanged: (c: ChangeRequest) => void; onDeleted: () => void }) {
   const { t, lang } = useT();
@@ -329,8 +341,13 @@ function ChangeDialog({ change: c, detail, canKeep, onClose, onChanged, onDelete
   const head = headId !== null && meta.users.some((u) => u.id === headId && u.active) ? headId : null;
   const open = c.status === 'pending' || c.status === 'on_hold';
   const mine = c.requestedBy === meta.me.id;
-  // With no active head of the department, a PMO approver decides the first step in their place.
-  const mayDecide = open && !mine && (c.stage === 'head' ? head === meta.me.id || (head === null && can('changes.approve')) : can('changes.approve'));
+  // Where it waits and for how long (working days), and whether it has been raised because nobody acted.
+  const waiting = useLoad(() => (open ? api.get<{ sla: RequestSla; requests: FollowUpRequest[] }>(`/api/projects/${c.projectId}/requests-waiting`) : Promise.resolve(null)), [c.id, c.stage, c.status]);
+  const w = waiting.data?.requests.find((r) => r.kind === 'change' && r.id === c.id) ?? null;
+  // With no active head of the department, a PMO approver decides the first step in their place; also once the head
+  // has let it wait to the last step.
+  const mayDecide =
+    open && !mine && (c.stage === 'head' ? head === meta.me.id || ((head === null || w?.state === 'final') && can('changes.approve')) : can('changes.approve'));
   // A request that was never approved (a test, a duplicate) can go; an approved one applied changes and stays.
   const mayDelete = can('changes.approve') && c.status !== 'approved';
   const [note, setNote] = useState('');
@@ -502,7 +519,9 @@ function ChangeDialog({ change: c, detail, canKeep, onClose, onChanged, onDelete
               ? `${c.headByName} · ${fmtDateTime(c.headAt, lang)}`
               : c.stage === 'head' && c.status === 'rejected'
                 ? `${t('cr_status_rejected')}: ${c.decidedByName}`
-                : t('cr_waiting')}
+                : c.stage === 'head' && w
+                  ? <WaitLine w={w} />
+                  : t('cr_waiting')}
           {c.headNote && <div className="muted" dir="auto">{c.headNote}</div>}
         </li>
         <li className={c.status === 'approved' ? 'done' : c.stage === 'pmo' && c.status === 'rejected' ? 'bad' : ''}>
@@ -511,7 +530,9 @@ function ChangeDialog({ change: c, detail, canKeep, onClose, onChanged, onDelete
             ? `${t(`cr_status_${c.status}` as TKey)}: ${c.decidedByName} · ${c.decidedAt ? fmtDateTime(c.decidedAt, lang) : ''}`
             : c.status === 'withdrawn'
               ? t('cr_status_withdrawn')
-              : t('cr_waiting')}
+              : c.stage === 'pmo' && w
+                ? <WaitLine w={w} />
+                : t('cr_waiting')}
           {c.decisionNote && <div className="muted" dir="auto">{c.decisionNote}</div>}
         </li>
       </ol>

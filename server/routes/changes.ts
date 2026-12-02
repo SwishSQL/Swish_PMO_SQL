@@ -4,6 +4,7 @@ import { HttpError, can, canEditProject, canGovernProject, canViewProject, route
 import { logActivity } from '../service';
 import { notify } from '../notify';
 import { idParam, oneOf, optDate, optStr, str } from '../validate';
+import { loadSla, waitedSince } from '../requests';
 import { CHANGE_SELECT, applyChange, changeApprovers, cleanChanges, headOf, loadChange, mapChange, nextSeq } from '../changes';
 import { todayIso } from '../../shared/dates';
 import type { ChangeArea } from '../../shared/types';
@@ -84,13 +85,17 @@ changesRouter.post(
     if (cr.status !== 'pending' && cr.status !== 'on_hold') throw new HttpError(409, 'This request was already decided.');
     if (decision === 'resume' ? cr.status !== 'on_hold' : cr.status === 'on_hold' && decision === 'hold') throw new HttpError(409, decision === 'resume' ? 'This request is not on hold.' : 'This request is already on hold.');
     if (cr.requestedBy === req.user!.id) throw new HttpError(403, 'You cannot decide on your own request.');
+    let forHead: string | null = null;
     if (cr.stage === 'head') {
       // A department left without an active head (the head left, or none is set) would hold the request forever:
       // then a PMO approver decides in their place.
       const head = await headOf(db, cr.projectId);
-      if (head !== req.user!.id && !(head === null && can(req, 'changes.approve'))) {
+      // And once the head has let it wait to the last step (working days, see Follow-up), the PMO may decide for them.
+      const overdue = can(req, 'changes.approve') && head !== null && (await waitedSince(cr.requestedAt)) >= (await loadSla()).final;
+      if (head !== req.user!.id && !(head === null && can(req, 'changes.approve')) && !overdue) {
         throw new HttpError(403, 'The head of the project\'s department decides at this step.');
       }
+      if (head !== req.user!.id) forHead = head === null ? 'The department has no active head: the PMO decided this step.' : 'No answer from the department head in time: the PMO decided this step in their place.';
     } else if (!can(req, 'changes.approve')) {
       throw new HttpError(403, 'Only the PMO gives the final approval of a change.');
     }
@@ -107,7 +112,7 @@ changesRouter.post(
           [id, req.user!.id, note],
         );
       } else if (cr.stage === 'head') {
-        await q.query(`UPDATE change_requests SET stage = 'pmo', status = 'pending', head_by = $2, head_at = SYSDATETIMEOFFSET(), head_note = $3 WHERE id = $1`, [id, req.user!.id, note]);
+        await q.query(`UPDATE change_requests SET stage = 'pmo', status = 'pending', head_by = $2, head_at = SYSDATETIMEOFFSET(), head_note = $3 WHERE id = $1`, [id, req.user!.id, forHead ? [forHead, note].filter(Boolean).join(' ') : note]);
       } else {
         final = true;
         const applied = await applyChange(q, cr.projectId, cr, req.user!.id);
@@ -206,21 +211,24 @@ changesRouter.get(
         ORDER BY c.requested_at`,
       [req.user!.id, pmo, watchAll],
     );
-    res.json(
-      rows.map((r) => {
+    const sla = await loadSla();
+    const out = [];
+    for (const r of rows) {
         const c = mapChange(r);
         const mine = c.requestedBy === req.user!.id;
-        // head_name is set only for an active head; without one a PMO approver decides the first step.
-        const canDecide = !mine && (c.stage === 'head' ? (r.head_name != null ? r.head_user_id === req.user!.id : pmo) : pmo);
-        return {
+        // head_name is set only for an active head; without one a PMO approver decides the first step, and also
+        // once the head has let it wait to the last step.
+        const overdue = pmo && c.stage === 'head' && c.status === 'pending' && (await waitedSince(c.requestedAt)) >= sla.final;
+        const canDecide = !mine && (c.stage === 'head' ? (r.head_name != null ? r.head_user_id === req.user!.id || overdue : pmo) : pmo);
+        out.push({
           ...c,
           projectCode: r.project_code,
           projectName: r.project_name,
           canDecide,
           waitingFor: c.stage === 'head' ? (r.head_name ?? null) : null,
           waitingSince: (c.stage === 'pmo' && c.headAt) || c.requestedAt,
-        };
-      }),
-    );
+        });
+    }
+    res.json(out);
   }),
 );

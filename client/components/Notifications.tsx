@@ -4,6 +4,7 @@ import { Bell, BellRinging, CalendarX, Checks, Megaphone, SealCheck, Siren, User
 import { api } from '../api';
 import { useRoute } from '../lib/app';
 import { useT } from '../lib/i18n';
+import type { Key as TKey } from '../lib/i18n';
 import { fmtDate, fmtDateTime } from '../lib/format';
 import { EASE_OUT } from '../lib/motion';
 import { Drawer } from './ui';
@@ -182,7 +183,8 @@ function NotificationsDrawer({ onClose, onCount }: { onClose: () => void; onCoun
 
 function icon(kind: string) {
   if (kind.startsWith('deadline.')) return <CalendarX size={16} />;
-  if (kind === 'escalation.raised') return <Siren size={16} />;
+  if (kind === 'escalation.raised' || kind === 'request.escalated') return <Siren size={16} />;
+  if (kind === 'request.reminder') return <BellRinging size={16} />;
   if (kind === 'mention') return <At size={16} />;
   if (kind === 'team.added' || kind === 'owner.requested' || kind === 'owner.decided' || kind === 'task.assigned' || kind === 'project.assigned' || kind === 'project.plan_started' || kind === 'project.owner') return <UserPlus size={16} />;
   if (kind.startsWith('closure.') || kind.startsWith('change.')) return <SealCheck size={16} />;
@@ -195,7 +197,7 @@ export function link(n: Notification): string {
   if (n.kind === 'plan.start') return `#/portfolio/d/${(n.data as any)?.dimensionId ?? ''}`;
   if (n.kind === 'owner.requested') return '#/assignments';
   if (n.kind === 'reminder.weekly') return '#/updates';
-  if (n.kind.startsWith('change.') && n.projectId) return `#/projects/${n.projectId}/changes`;
+  if ((n.kind.startsWith('change.') || (n.kind.startsWith('request.') && (n.data as any)?.what === 'change')) && n.projectId) return `#/projects/${n.projectId}/changes`;
   if (n.projectId && n.taskId) return `#/projects/${n.projectId}/plan?task=${n.taskId}`;
   if (n.projectId) return `#/projects/${n.projectId}/plan`;
   return '#/dashboard';
@@ -213,6 +215,10 @@ export function text(n: Notification, t: T, lang: 'en' | 'ar'): string {
       return t('n_deadlinePending', { by: d.by, name, from: fmtDate(raw.from, lang), to: fmtDate(raw.to, lang), reason: d.reason });
     case 'deadline.decided':
       return t(d.decision === 'approve' ? 'n_deadlineApproved' : 'n_deadlineRejected', { by: d.by, name, to: fmtDate(raw.to, lang) });
+    case 'request.reminder':
+      return t(`n_reqRemind_${String(raw.what)}` as TKey, { project: d.project, code: d.code, days: String(raw.days ?? '') });
+    case 'request.escalated':
+      return t(raw.step === 'final' && raw.what === 'change' && raw.waitingFor !== 'PMO' ? 'n_reqFinalHead' : 'n_reqRaised', { project: d.project, who: d.waitingFor, days: String(raw.days ?? ''), what: t(`fu_what_${String(raw.what)}` as TKey) });
     case 'escalation.raised':
       return t('n_escalation', { by: d.by, name, to: d.to, level: d.level });
     case 'task.assigned':

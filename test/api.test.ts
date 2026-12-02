@@ -1435,6 +1435,34 @@ test('change requests: after the baseline, scope, cost and schedule change only 
   assert.equal(watched.canDecide, false);
   assert.equal(watched.stage, 'head');
   assert.equal(watched.waitingFor, 'Hana Head');
+
+  // The Follow-up page: where it waits and for how long; a request nobody acts on is reminded, then raised.
+  assert.equal((await member('GET', '/api/follow-up')).status, 403, 'the page is for the PMO');
+  const fu = (await owner('GET', '/api/follow-up')).body;
+  const row = fu.requests.find((r: any) => r.kind === 'change' && r.id === id);
+  assert.equal(row.waitingFor, 'Hana Head');
+  assert.equal(row.stage, 'head');
+  assert.equal(row.state, 'on_time');
+  const later = addDays(todayIso(), 14);
+  const lateRow = (await owner('GET', `/api/follow-up?today=${later}`)).body.requests.find((r: any) => r.kind === 'change' && r.id === id);
+  assert.equal(lateRow.state, 'final', 'two weeks later it has reached the last step');
+  assert.match(lateRow.escalatedTo, /PMO/);
+  assert.equal((await pm('POST', '/api/follow-up/run', { today: later })).status, 403);
+  assert.equal((await owner('POST', '/api/follow-up/run', { today: later })).status, 200);
+  const headReminders = async () => (await head('GET', '/api/notifications')).body.filter((n: any) => n.kind === 'request.reminder' && n.data.code === 'CR-001').length;
+  assert.equal(await headReminders(), 1, 'the head is reminded');
+  assert.ok((await owner('GET', '/api/notifications')).body.some((n: any) => n.kind === 'request.escalated' && n.data.code === 'CR-001'), 'the PMO hears it waited too long');
+  await owner('POST', '/api/follow-up/run', { today: later });
+  assert.equal(await headReminders(), 1, 'each step is sent once');
+  // The person who asked sees where it is, and may nudge; nobody else outside the PMO.
+  const mine = (await member('GET', '/api/my-requests')).body.find((r: any) => r.kind === 'change' && r.id === id);
+  assert.equal(mine.waitingFor, 'Hana Head');
+  assert.equal((await member('POST', '/api/follow-up/remind', { kind: 'change', id })).status, 200);
+  assert.equal((await outsider('POST', '/api/follow-up/remind', { kind: 'change', id })).status, 403);
+  // How long a request may wait: the PMO sets it, in order.
+  assert.equal((await pm('PUT', '/api/follow-up/sla', { remind: 2, escalate: 3, final: 5 })).status, 403);
+  assert.equal((await owner('PUT', '/api/follow-up/sla', { remind: 3, escalate: 2, final: 5 })).status, 400);
+  assert.deepEqual((await owner('PUT', '/api/follow-up/sla', { remind: 2, escalate: 3, final: 5 })).body, { remind: 2, escalate: 3, final: 5 });
   assert.equal((await head('POST', `/api/changes/${id}/decide`, { decision: 'hold' })).body.status, 'on_hold');
   assert.equal((await head('POST', `/api/changes/${id}/decide`, { decision: 'resume' })).body.status, 'pending');
   since = mails.length;
