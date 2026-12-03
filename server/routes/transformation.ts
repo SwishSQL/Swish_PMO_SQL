@@ -226,11 +226,10 @@ transformationRouter.post(
           const { rows } = await q.query('SELECT 1 FROM dimensions WHERE id = $1', [dimensionId]);
           if (!rows[0]) throw new HttpError(400, 'A program in the links does not exist.');
         }
-        const { rowCount } = await q.query(
-          `UPDATE projects SET initiative_id = $2, dimension_id = $3
-            WHERE id = $1 AND (ISNULL(initiative_id, -1) <> ISNULL($2, -1) OR ISNULL(dimension_id, -1) <> ISNULL($3, -1))`,
-          [projectId, initiativeId, dimensionId],
-        );
+        // Compared here, not in SQL: a NULL parameter inside ISNULL() takes the parameter's type, not INT.
+        const { rows: cur } = await q.query('SELECT initiative_id, dimension_id FROM projects WHERE id = $1', [projectId]);
+        if (!cur[0] || ((cur[0].initiative_id ?? null) === initiativeId && (cur[0].dimension_id ?? null) === dimensionId)) continue;
+        const { rowCount } = await q.query('UPDATE projects SET initiative_id = $2, dimension_id = $3 WHERE id = $1', [projectId, initiativeId, dimensionId]);
         if (rowCount > 0) {
           saved += 1;
           await logActivity(q, projectId, req.user!.id, 'project.plan_linked', { initiativeId, dimensionId });
