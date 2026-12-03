@@ -20,7 +20,7 @@ import { ProgramNewProject, ProjectRequests } from '../components/ProjectRequest
 import { GroupGrid, ImportPlanButton, InitiativeDetail, InitiativeList, LinkDialog, ProgramProjects, Trail, locate, parseLevel, projectsAt } from '../components/PlanBrowser';
 import { CountUp, spotlight, stagger } from '../lib/motion';
 import { HomeSummary } from '../components/HomeSummary';
-import { CATEGORY_PREVIEW_USERS, CategoryCards, MyMilestonesCell, categorySets } from '../components/CategoryCards';
+import { CategoryCards, MyMilestonesCell, categorySets } from '../components/CategoryCards';
 import type { Category } from '../components/CategoryCards';
 import { AddProgramButton, PlanManagerCard } from '../components/PlanManagers';
 import { MyIndicator } from './Insights';
@@ -116,8 +116,8 @@ export function Portfolio({ path = [] }: { path?: string[] }) {
   const managesAny = (data ?? []).some((p) => p.managerId === meta.me.id);
   const offerManaged = managesAny && (data ?? []).some((p) => p.managerId !== meta.me.id);
   const [managedPick, setManagedPick] = useState(() => safeGet('pmo.iManage') === '1');
-  // The category cards (being tried with one person first) replace the I manage button for them.
-  const preview = CATEGORY_PREVIEW_USERS.has(meta.me.id);
+  // Program and portfolio managers get the category cards in place of the I manage button; everyone else keeps it.
+  const preview = meta.managesPlan;
   const managedOnly = !preview && offerManaged && managedPick;
   const [category, setCategoryState] = useState<Category>(() => (safeGet('pmo.category') as Category) || 'all');
   const setCategory = (c: Category) => {

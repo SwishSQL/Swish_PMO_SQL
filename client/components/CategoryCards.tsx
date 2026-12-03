@@ -14,8 +14,6 @@ import { openTask } from './OpenTask';
 
 export type Category = 'all' | 'mgr' | 'ms' | 'prg' | 'dep';
 
-/** Ahmed Hafez sees the cards first; everyone else keeps the page as it was until it is rolled out. */
-export const CATEGORY_PREVIEW_USERS = new Set([171]);
 
 export function categorySets(data: ProjectSummary[], plan: Capability[], milestones: MilestoneRow[] | null, me: number, headOf: Set<number>) {
   const mine = (milestones ?? []).filter((m) => m.mine);
