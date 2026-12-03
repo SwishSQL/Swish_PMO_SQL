@@ -72,18 +72,30 @@ export function presetFrom(it: { id: number; name: string; outcome: string | nul
   };
 }
 
-export function NewProjectDialog({ onClose, onCreated, preset }: { onClose: () => void; onCreated: (id: number) => void; preset?: ProjectPreset }) {
+/** A program the project is created in (from its page): its plan projects nobody has started yet. */
+export interface ProgramTarget {
+  id: number;
+  name: string;
+  initiatives: Initiative[];
+}
+
+const STARTERS = ['projects.start_plan', 'projects.edit_all', 'projects.create', 'projects.assign'] as const;
+
+export function NewProjectDialog({ onClose, onCreated, preset, program, onRequested }: { onClose: () => void; onCreated: (id: number) => void; preset?: ProjectPreset; program?: ProgramTarget; onRequested?: () => void }) {
   const { meta, quarterId, canCreateIn, can } = useApp();
   const { t, lang } = useT();
+  // From a program's page: in any department, under one of its plan projects or as a project of its own. Its
+  // manager asks and the PMO approves; the PMO creates it at once.
+  const asks = !!program && !can('projects.edit_all');
   // A project manager (no department to start projects in) starts one from a plan project nobody has started yet,
   // in any department, and runs it.
-  const planOnly = !meta.departments.some((d) => canCreateIn(d.id)) && can('projects.start_plan');
+  const planOnly = !program && !meta.departments.some((d) => canCreateIn(d.id)) && can('projects.start_plan');
   const open = useLoad(() => (planOnly && !preset ? api.get<(Initiative & { portfolio: string; program: string })[]>('/api/transformation/open') : Promise.resolve([])), [planOnly, !!preset]);
   const [picked, setPicked] = useState<ProjectPreset | undefined>(preset);
   // Only the departments this person may start a project in; the owner defaults to that department's head.
-  const allowed = planOnly ? meta.departments : meta.departments.filter((d) => canCreateIn(d.id));
+  const allowed = planOnly || program ? meta.departments : meta.departments.filter((d) => canCreateIn(d.id));
   const ownerFor = (departmentId: number) =>
-    planOnly ? meta.me.id : (preset?.managerUserId ?? meta.departments.find((d) => d.id === departmentId)?.headUserId ?? meta.me.id);
+    planOnly || program ? meta.me.id : (preset?.managerUserId ?? meta.departments.find((d) => d.id === departmentId)?.headUserId ?? meta.me.id);
   const quarter = meta.quarters.find((q) => q.id === quarterId);
   const firstDept = (allowed.find((d) => d.id === meta.me.departmentId) ?? allowed[0])?.id ?? 0;
   const [step, setStep] = useState(0);
@@ -108,14 +120,14 @@ export function NewProjectDialog({ onClose, onCreated, preset }: { onClose: () =
   const set = <K extends keyof typeof form>(k: K, v: (typeof form)[K]) => setForm((f) => ({ ...f, [k]: v }));
 
   const choosePlan = (id: number) => {
-    const it = (open.data ?? []).find((x) => x.id === id);
+    const it = (program?.initiatives ?? open.data ?? []).find((x) => x.id === id);
     const p = it ? presetFrom(it) : undefined;
     setPicked(p);
     if (!p) return;
     setForm((f) => ({ ...f, name: p.name, description: p.description ?? f.description }));
     setStage((s) => ({ ...s, ...Object.fromEntries(Object.keys(s).filter((k) => (p as unknown as Record<string, unknown>)[k]).map((k) => [k, (p as unknown as Record<string, string>)[k]])) }));
   };
-  const body = { ...form, ...stage, phases: [...PROJECT_PHASES], milestones: milestones.filter((m) => m.name.trim()), ...(picked ? { initiativeId: picked.initiativeId } : {}) };
+  const body = { ...form, ...stage, phases: [...PROJECT_PHASES], milestones: milestones.filter((m) => m.name.trim()), ...(picked ? { initiativeId: picked.initiativeId } : {}), ...(program ? { programId: program.id } : {}) };
   const missing = missingForCreation(body, lang === 'ar' ? 'ar' : 'en');
   const basicsOk = (!planOnly || !!picked) && form.name.trim().length > 0 && form.departmentId > 0 && !!form.sponsor.trim() && !!form.startDate && !!form.endDate && form.endDate >= form.startDate;
   const phaseOf = (i: number) => PROJECT_PHASES[i - 1];
@@ -127,8 +139,9 @@ export function NewProjectDialog({ onClose, onCreated, preset }: { onClose: () =
     setBusy(true);
     setError(null);
     try {
-      const detail = await api.post<ProjectDetail>('/api/projects', body);
-      onCreated(detail.project.id);
+      const detail = await api.post<ProjectDetail | { requested: true; id: number }>('/api/projects', body);
+      if ('requested' in detail) onRequested?.();
+      else onCreated(detail.project.id);
     } catch (e) {
       setError((e as Error).message);
       setBusy(false);
@@ -138,7 +151,7 @@ export function NewProjectDialog({ onClose, onCreated, preset }: { onClose: () =
   const here = slideMissing(step);
   return (
     <Dialog
-      title={t('newProject')}
+      title={program ? t('prNewIn', { name: program.name }) : t('newProject')}
       onClose={onClose}
       width={760}
       footer={
@@ -160,7 +173,7 @@ export function NewProjectDialog({ onClose, onCreated, preset }: { onClose: () =
             </button>
           ) : (
             <button className="btn btn-primary" disabled={missing.length > 0 || !basicsOk || busy} onClick={create}>
-              {t('createProject')}
+              {asks ? t('prSend') : t('createProject')}
             </button>
           )}
         </>
@@ -177,6 +190,18 @@ export function NewProjectDialog({ onClose, onCreated, preset }: { onClose: () =
 
       {step === 0 && (
         <div className="form-grid">
+          {program && (
+            <Field label={t('planProject')} hint={asks ? t('prApprovalHint') : undefined} className="span-2">
+              <select className="select" value={picked?.initiativeId ?? ''} onChange={(e) => (e.target.value ? choosePlan(Number(e.target.value)) : setPicked(undefined))}>
+                <option value="">{t('planProgramOnly', { name: program.name })}</option>
+                {program.initiatives.map((it) => (
+                  <option key={it.id} value={it.id}>
+                    {it.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
           {planOnly && !preset && (
             <Field label={`${t('planPick')} *`} hint={open.data && !open.data.length ? t('planPickEmpty') : t('planPickHint')} className="span-2">
               <select className="select" value={picked?.initiativeId ?? ''} onChange={(e) => choosePlan(Number(e.target.value))}>
@@ -208,10 +233,11 @@ export function NewProjectDialog({ onClose, onCreated, preset }: { onClose: () =
               ))}
             </select>
           </Field>
-          <Field label={t('manager')} hint={planOnly ? t('ownerIsYou') : t('ownerPickHint')}>
+          <Field label={t('manager')} hint={planOnly ? t('ownerIsYou') : program ? t('prOwnerHint') : t('ownerPickHint')}>
             <SearchSelect people className="select" value={form.managerId} disabled={planOnly} onChange={(e) => set('managerId', Number(e.target.value))}>
               {meta.users
-                .filter((u) => u.active)
+                // From a program: someone who can run it (a project manager, a department head, the PMO), or the program manager.
+                .filter((u) => u.active && (!program || u.id === meta.me.id || meta.departments.some((d) => d.headUserId === u.id) || STARTERS.some((p) => meta.roles.find((r) => r.id === u.roleId)?.permissions.includes(p))))
                 .map((u) => (
                   <option key={u.id} value={u.id}>
                     {u.name}

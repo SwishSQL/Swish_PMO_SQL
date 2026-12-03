@@ -32,6 +32,7 @@ import { staffRouter } from './routes/staff';
 import { addClosureMilestones } from './service';
 import { mentionWatcher } from './mentions';
 import { aipmRouter } from './routes/aipm';
+import { projectRequestsRouter } from './routes/projectRequests';
 
 const app = express();
 const port = Number(process.env.PORT ?? 8090);
@@ -114,6 +115,7 @@ app.use('/api', actionsRouter);
 app.use('/api', ownersRouter);
 app.use('/api', staffRouter);
 app.use('/api', aipmRouter);
+app.use('/api', projectRequestsRouter);
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Unknown endpoint.' }));
 
 app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {

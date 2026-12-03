@@ -675,6 +675,27 @@ IF COL_LENGTH(N'dbo.initiatives', N'manager_user_id') IS NULL ALTER TABLE dbo.in
 -- directly (only when it has no plan project), so it never takes a plan project's place.
 IF COL_LENGTH(N'dbo.projects', N'dimension_id') IS NULL ALTER TABLE dbo.projects ADD dimension_id INT NULL CONSTRAINT fk_projects_dimension FOREIGN KEY REFERENCES dbo.dimensions(id);
 GO
+-- A program (or portfolio) manager asks for a new project in their program; the PMO approves it (then it is
+-- created, from the form kept in body) or rejects it with a reason.
+IF OBJECT_ID(N'dbo.project_requests', N'U') IS NULL
+CREATE TABLE dbo.project_requests (
+  id             INT IDENTITY(1,1) NOT NULL CONSTRAINT pk_project_requests PRIMARY KEY,
+  dimension_id   INT NOT NULL CONSTRAINT fk_project_requests_dimension FOREIGN KEY REFERENCES dbo.dimensions(id),
+  initiative_id  INT NULL CONSTRAINT fk_project_requests_initiative FOREIGN KEY REFERENCES dbo.initiatives(id),
+  name           NVARCHAR(400) NOT NULL,
+  body           NVARCHAR(MAX) NOT NULL,
+  requested_by   INT NOT NULL CONSTRAINT fk_project_requests_requested FOREIGN KEY REFERENCES dbo.users(id),
+  status         NVARCHAR(50) NOT NULL CONSTRAINT df_project_requests_status DEFAULT N'pending',
+  decided_by     INT NULL CONSTRAINT fk_project_requests_decided FOREIGN KEY REFERENCES dbo.users(id),
+  decided_at     DATETIMEOFFSET(3) NULL,
+  note           NVARCHAR(MAX) NULL,
+  project_id     INT NULL CONSTRAINT fk_project_requests_project FOREIGN KEY REFERENCES dbo.projects(id),
+  created_at     DATETIMEOFFSET(3) NOT NULL CONSTRAINT df_project_requests_created DEFAULT SYSDATETIMEOFFSET()
+);
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'project_requests_status_idx' AND object_id = OBJECT_ID(N'dbo.project_requests'))
+CREATE INDEX project_requests_status_idx ON dbo.project_requests(status, dimension_id);
+GO
 -- The named steps at the top of the escalation ladder: 'ibe' (Integrated Business Excellence) and 'ceo'.
 -- Settings the PMO changes in the app (such as how long a request may wait), one row each, the value as JSON.
 IF OBJECT_ID(N'dbo.app_settings', N'U') IS NULL
@@ -827,6 +848,7 @@ BEGIN
   DELETE FROM dbo.meeting_notes WHERE project_id IN (SELECT id FROM deleted);
   DELETE FROM dbo.ai_pm_log WHERE project_id IN (SELECT id FROM deleted);
   DELETE FROM dbo.project_dependencies WHERE project_id IN (SELECT id FROM deleted) OR depends_on_id IN (SELECT id FROM deleted);
+  UPDATE dbo.project_requests SET project_id = NULL WHERE project_id IN (SELECT id FROM deleted);
   DELETE FROM dbo.projects WHERE id IN (SELECT id FROM deleted);
 END;
 GO
@@ -846,6 +868,8 @@ BEGIN
   UPDATE dbo.owner_requests SET user_id = NULL WHERE user_id IN (SELECT id FROM deleted);
   UPDATE dbo.owner_requests SET requested_by = NULL WHERE requested_by IN (SELECT id FROM deleted);
   UPDATE dbo.owner_requests SET decided_by = NULL WHERE decided_by IN (SELECT id FROM deleted);
+  DELETE FROM dbo.project_requests WHERE requested_by IN (SELECT id FROM deleted);
+  UPDATE dbo.project_requests SET decided_by = NULL WHERE decided_by IN (SELECT id FROM deleted);
   UPDATE dbo.capabilities SET manager_user_id = NULL WHERE manager_user_id IN (SELECT id FROM deleted);
   UPDATE dbo.dimensions SET manager_user_id = NULL WHERE manager_user_id IN (SELECT id FROM deleted);
   UPDATE dbo.initiatives SET manager_user_id = NULL WHERE manager_user_id IN (SELECT id FROM deleted);
@@ -918,6 +942,7 @@ CREATE OR ALTER TRIGGER dbo.trg_initiatives_delete ON dbo.initiatives INSTEAD OF
 BEGIN
   SET NOCOUNT ON;
   UPDATE dbo.projects SET initiative_id = NULL WHERE initiative_id IN (SELECT id FROM deleted);
+  UPDATE dbo.project_requests SET initiative_id = NULL WHERE initiative_id IN (SELECT id FROM deleted);
   DELETE FROM dbo.initiatives WHERE id IN (SELECT id FROM deleted);
 END;
 GO
@@ -926,6 +951,7 @@ CREATE OR ALTER TRIGGER dbo.trg_dimensions_delete ON dbo.dimensions INSTEAD OF D
 BEGIN
   SET NOCOUNT ON;
   UPDATE dbo.projects SET dimension_id = NULL WHERE dimension_id IN (SELECT id FROM deleted);
+  DELETE FROM dbo.project_requests WHERE dimension_id IN (SELECT id FROM deleted);
   DELETE FROM dbo.initiatives WHERE dimension_id IN (SELECT id FROM deleted);
   DELETE FROM dbo.dimensions WHERE id IN (SELECT id FROM deleted);
 END;

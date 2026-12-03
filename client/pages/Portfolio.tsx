@@ -16,6 +16,7 @@ import { NewProjectDialog } from '../components/NewProject';
 import { AiProjectDialog } from '../components/AiProject';
 import { AskPortfolioDialog } from '../components/AskPortfolio';
 import { TrackerUpdateButton } from '../components/TrackerUpdate';
+import { ProgramNewProject, ProjectRequests } from '../components/ProjectRequests';
 import { GroupGrid, ImportPlanButton, InitiativeDetail, InitiativeList, LinkDialog, ProgramProjects, Trail, locate, parseLevel, projectsAt } from '../components/PlanBrowser';
 import { CountUp, spotlight, stagger } from '../lib/motion';
 import { HomeSummary } from '../components/HomeSummary';
@@ -51,6 +52,8 @@ export function Portfolio({ path = [] }: { path?: string[] }) {
   const [asking, setAsking] = useState(false);
   const [linking, setLinking] = useState(false);
   const [unlinkedOnly, setUnlinkedOnly] = useState(false);
+  // Bumped when a new project request is sent from this program's page, to show it at once.
+  const [requestsVersion, setRequestsVersion] = useState(0);
   // The home page has two tabs. Each person's last choice is kept; the first time, those who oversee the whole
   // portfolio (PMO, executives) start on the transformation plan and everyone else on their projects.
   const [tab, setTab] = useState<'projects' | 'plan'>(() => {
@@ -213,7 +216,10 @@ export function Portfolio({ path = [] }: { path?: string[] }) {
           </div>
         )}
         {level.kind === 'dimension' && where.dimension && (
-          <PlanManagerCard kind="dimension" id={where.dimension.id} userId={where.dimension.managerUserId} onChanged={planLoad.reload} />
+          <div className="plan-head-actions">
+            <PlanManagerCard kind="dimension" id={where.dimension.id} userId={where.dimension.managerUserId} onChanged={planLoad.reload} />
+            <ProgramNewProject dim={where.dimension} portfolioManagerId={where.capability?.managerUserId ?? null} onChanged={() => setRequestsVersion((v) => v + 1)} />
+          </div>
         )}
         {ai.data && !ai.data.enabled && can('projects.edit_all') && (
           <p className="muted" style={{ fontSize: 12.5, margin: '4px 0 0' }} role="status">
@@ -450,6 +456,7 @@ export function Portfolio({ path = [] }: { path?: string[] }) {
         </div>
       )}
       {showPlan && (level.kind === 'root' || level.kind === 'capability') && <GroupGrid plan={plan} level={level} byId={byId} query={query} />}
+      {level.kind === 'dimension' && where.dimension && <ProjectRequests programId={where.dimension.id} version={requestsVersion} onDecided={reloadAll} />}
       {level.kind === 'dimension' && where.dimension && <InitiativeList inits={where.dimension.initiatives} byId={byId} query={query} managers={[where.dimension.managerUserId, where.capability?.managerUserId ?? null]} onChanged={reloadAll} />}
       {level.kind === 'dimension' && where.dimension && <ProgramProjects dim={where.dimension} byId={byId} projects={data ?? []} onChanged={reloadAll} />}
       {level.kind === 'initiative' && where.initiative && <InitiativeDetail it={where.initiative} byId={byId} projects={data} onLinked={reloadAll} />}

@@ -144,6 +144,32 @@ export interface Capability {
   dimensions: Dimension[];
 }
 
+/** A program manager's request for a new project in their program, waiting for (or decided by) the PMO. */
+export interface ProjectRequest {
+  id: number;
+  dimensionId: number;
+  initiativeId: number | null;
+  name: string;
+  program: string;
+  portfolio: string;
+  planProject: string | null;
+  departmentId: number | null;
+  managerId: number | null;
+  sponsor: string | null;
+  startDate: string | null;
+  endDate: string | null;
+  description: string | null;
+  status: 'pending' | 'approved' | 'rejected' | 'withdrawn';
+  note: string | null;
+  /** The project created when it was approved. */
+  projectId: number | null;
+  requestedBy: number;
+  requestedByName: string;
+  decidedByName: string | null;
+  createdAt: string;
+  decidedAt: string | null;
+}
+
 /** A project of the system and the plan project it is linked to (null until the PMO links it). */
 export interface PlanLink {
   projectId: number;
