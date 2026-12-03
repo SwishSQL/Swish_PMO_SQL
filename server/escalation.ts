@@ -32,7 +32,7 @@ export async function ladder(q: Queryable, taskId: number): Promise<(EscalationS
        FROM tasks t JOIN projects p ON p.id = t.project_id
        LEFT JOIN users m ON m.id = p.manager_id AND m.active = 1
        LEFT JOIN initiatives i ON i.id = p.initiative_id
-       LEFT JOIN dimensions dm ON dm.id = i.dimension_id
+       LEFT JOIN dimensions dm ON dm.id = COALESCE(i.dimension_id, p.dimension_id)
        LEFT JOIN users pu ON pu.id = dm.manager_user_id AND pu.active = 1
        LEFT JOIN capabilities c ON c.id = dm.capability_id
        LEFT JOIN users fu ON fu.id = c.manager_user_id AND fu.active = 1

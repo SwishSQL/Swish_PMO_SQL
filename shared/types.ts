@@ -131,6 +131,8 @@ export interface Dimension {
   name: string;
   /** The program manager (watches the projects of this program). */
   managerUserId: number | null;
+  /** Projects of their own linked to the program directly, delivering none of its plan projects (those this person can see). */
+  projectIds: number[];
   initiatives: Initiative[];
 }
 
@@ -149,6 +151,8 @@ export interface PlanLink {
   name: string;
   departmentId: number;
   initiativeId: number | null;
+  /** The program it belongs to directly, when it delivers no plan project. */
+  dimensionId: number | null;
 }
 
 /** What a change request proposes. Applied by the system when it is finally approved. */
@@ -255,6 +259,8 @@ export interface ProjectSummary {
   blockedBy?: { id: number; code: string; name: string }[];
   /** The project of the transformation plan this project delivers (Capability > Dimension > plan project). */
   initiativeId: number | null;
+  /** The program it belongs to directly, when it delivers no plan project of it (a project of its own). */
+  dimensionId: number | null;
   code: string;
   name: string;
   nameAr: string | null;

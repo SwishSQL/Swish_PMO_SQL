@@ -21,12 +21,17 @@ export function categorySets(data: ProjectSummary[], plan: Capability[], milesto
   const mine = (milestones ?? []).filter((m) => m.mine);
   const msProjects = new Set(mine.map((m) => m.projectId));
   const planned = new Set<number>();
+  const programs = new Set<number>();
   for (const c of plan)
-    for (const d of c.dimensions) if (c.managerUserId === me || d.managerUserId === me) for (const i of d.initiatives) planned.add(i.id);
+    for (const d of c.dimensions)
+      if (c.managerUserId === me || d.managerUserId === me) {
+        programs.add(d.id);
+        for (const i of d.initiatives) planned.add(i.id);
+      }
   return {
     mgr: new Set(data.filter((p) => p.managerId === me).map((p) => p.id)),
     ms: new Set(data.filter((p) => msProjects.has(p.id)).map((p) => p.id)),
-    prg: new Set(data.filter((p) => p.initiativeId != null && planned.has(p.initiativeId)).map((p) => p.id)),
+    prg: new Set(data.filter((p) => (p.initiativeId != null && planned.has(p.initiativeId)) || (p.dimensionId != null && programs.has(p.dimensionId))).map((p) => p.id)),
     dep: new Set(data.filter((p) => headOf.has(p.departmentId)).map((p) => p.id)),
   };
 }

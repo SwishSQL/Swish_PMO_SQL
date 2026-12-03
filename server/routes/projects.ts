@@ -225,7 +225,7 @@ projectsRouter.post(
         // manager may start any one nobody has started yet (checked above).
         const scope = fromPlan ? null : await planScope(req, q);
         if (scope && !scope.has(initiativeId)) throw new HttpError(403, 'That plan project is outside your portfolios, programs and department: ask the PMO or its program manager.');
-        const linked = await q.query('UPDATE projects SET initiative_id = $2 WHERE id = $1 AND EXISTS (SELECT 1 FROM initiatives WHERE id = $2)', [projectId, initiativeId]);
+        const linked = await q.query('UPDATE projects SET initiative_id = $2, dimension_id = NULL WHERE id = $1 AND EXISTS (SELECT 1 FROM initiatives WHERE id = $2)', [projectId, initiativeId]);
         if (!((linked as any).rowCount ?? (linked as any).affectedRows)) throw new HttpError(400, 'That plan project does not exist.');
       }
       await q.query(`INSERT INTO project_members (project_id, user_id, role) VALUES ($1, $2, 'Project manager')`, [

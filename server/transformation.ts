@@ -151,18 +151,23 @@ export async function seedPlan(): Promise<void> {
   console.log(`[seed] Transformation plan: ${r.capabilities} capabilities, ${r.dimensions} dimensions, ${r.projects} plan projects.`);
 }
 
-/** The plan as a tree, each plan project with the ids of its linked projects among `visible` (null: all). */
+/**
+ * The plan as a tree, each plan project with the ids of its linked projects among `visible` (null: all), and each
+ * program with the projects linked to it directly (projects of their own, not delivering a plan project).
+ */
 export async function loadPlan(visible: Set<number> | null): Promise<Capability[]> {
   const [c, d, i, p] = await Promise.all([
     db.query('SELECT * FROM capabilities ORDER BY sort, id'),
     db.query('SELECT * FROM dimensions ORDER BY sort, id'),
     db.query('SELECT * FROM initiatives ORDER BY sort, id'),
-    db.query('SELECT id, initiative_id FROM projects WHERE initiative_id IS NOT NULL AND archived = 0 ORDER BY code'),
+    db.query('SELECT id, initiative_id, dimension_id FROM projects WHERE (initiative_id IS NOT NULL OR dimension_id IS NOT NULL) AND archived = 0 ORDER BY code'),
   ]);
   const byInitiative = new Map<number, number[]>();
+  const byDimension = new Map<number, number[]>();
   for (const r of p.rows) {
     if (visible && !visible.has(r.id)) continue;
-    byInitiative.set(r.initiative_id, [...(byInitiative.get(r.initiative_id) ?? []), r.id]);
+    if (r.initiative_id) byInitiative.set(r.initiative_id, [...(byInitiative.get(r.initiative_id) ?? []), r.id]);
+    else byDimension.set(r.dimension_id, [...(byDimension.get(r.dimension_id) ?? []), r.id]);
   }
   return c.rows.map((cap) => ({
     id: cap.id,
@@ -175,6 +180,7 @@ export async function loadPlan(visible: Set<number> | null): Promise<Capability[
         capabilityId: cap.id,
         name: dim.name,
         managerUserId: dim.manager_user_id ?? null,
+        projectIds: byDimension.get(dim.id) ?? [],
         initiatives: i.rows
           .filter((x) => x.dimension_id === dim.id)
           .map((x) => ({
@@ -203,8 +209,15 @@ export async function loadPlan(visible: Set<number> | null): Promise<Capability[
 
 /** Every project with the plan project it is linked to now (none until the PMO links it). */
 export async function planLinks(): Promise<PlanLink[]> {
-  const { rows } = await db.query('SELECT id, code, name, department_id, initiative_id FROM projects WHERE archived = 0 ORDER BY code');
-  return rows.map((p) => ({ projectId: p.id, code: p.code, name: p.name, departmentId: p.department_id, initiativeId: p.initiative_id ?? null }));
+  const { rows } = await db.query('SELECT id, code, name, department_id, initiative_id, dimension_id FROM projects WHERE archived = 0 ORDER BY code');
+  return rows.map((p) => ({
+    projectId: p.id,
+    code: p.code,
+    name: p.name,
+    departmentId: p.department_id,
+    initiativeId: p.initiative_id ?? null,
+    dimensionId: p.initiative_id ? null : (p.dimension_id ?? null),
+  }));
 }
 
 /** The rows of an uploaded workbook: the sheet "Projects" (or the first), from its header row "Capability". */
