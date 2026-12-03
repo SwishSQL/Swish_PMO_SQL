@@ -17,8 +17,9 @@ export function projectVisibleSql(p: string, param: string): string {
 
 /** The project sits in a program or a portfolio this person manages (they watch it). */
 export function managesSql(p: string, param: string): string {
-  return `EXISTS (SELECT 1 FROM initiatives mi_ JOIN dimensions md_ ON md_.id = mi_.dimension_id JOIN capabilities mc_ ON mc_.id = md_.capability_id
-                 WHERE mi_.id = ${p}.initiative_id AND (md_.manager_user_id = ${param} OR mc_.manager_user_id = ${param}))`;
+  return `EXISTS (SELECT 1 FROM dimensions md_ JOIN capabilities mc_ ON mc_.id = md_.capability_id
+                 WHERE md_.id = COALESCE((SELECT mi_.dimension_id FROM initiatives mi_ WHERE mi_.id = ${p}.initiative_id), ${p}.dimension_id)
+                   AND (md_.manager_user_id = ${param} OR mc_.manager_user_id = ${param}))`;
 }
 
 /**

@@ -93,6 +93,7 @@ export function mapProject(r: any): Project {
     aiPmSince: r.ai_pm_since ? new Date(r.ai_pm_since).toISOString() : null,
     id: r.id,
     initiativeId: r.initiative_id ?? null,
+    dimensionId: r.initiative_id ? null : (r.dimension_id ?? null),
     code: r.code,
     name: r.name,
     nameAr: r.name_ar ?? null,

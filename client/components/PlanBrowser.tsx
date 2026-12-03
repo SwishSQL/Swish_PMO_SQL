@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowSquareOut, CaretRight, FileArrowUp, LinkSimple, PencilSimple, Plus, Sparkle, WarningCircle } from '@phosphor-icons/react';
-import type { Capability, Health, Initiative, PlanLink, ProjectSummary } from '../../shared/types';
+import type { Capability, Dimension, Health, Initiative, PlanLink, ProjectSummary } from '../../shared/types';
 import { api } from '../api';
 import { navigate, useApp, useToast } from '../lib/app';
 import { NewProjectDialog, presetFrom } from './NewProject';
@@ -37,6 +37,18 @@ const HEALTH_COLOR: Record<Health, string> = {
 /** The projects of the system under a set of plan projects. */
 export function projectsOf(inits: Initiative[], byId: Map<number, ProjectSummary>): ProjectSummary[] {
   return inits.flatMap((i) => i.projectIds.map((id) => byId.get(id)).filter((p): p is ProjectSummary => Boolean(p)));
+}
+
+/** The projects linked directly to a set of programs (projects of their own, delivering none of their plan projects). */
+export function directOf(dims: Dimension[], byId: Map<number, ProjectSummary>): ProjectSummary[] {
+  return dims.flatMap((d) => d.projectIds.map((id) => byId.get(id)).filter((p): p is ProjectSummary => Boolean(p)));
+}
+
+/** Every project in reach of a level: those delivering its plan projects and those linked to its programs directly. */
+export function projectsAt(plan: Capability[], level: Level, byId: Map<number, ProjectSummary>): ProjectSummary[] {
+  const where = locate(plan, level);
+  const dims = where.initiative ? [] : where.dimension ? [where.dimension] : where.capability ? where.capability.dimensions : plan.flatMap((c) => c.dimensions);
+  return [...projectsOf(initiativesAt(plan, level), byId), ...directOf(dims, byId)];
 }
 
 /** Where the person is in the plan, as a trail of links. */
@@ -82,9 +94,9 @@ export function initiativesAt(plan: Capability[], level: Level): Initiative[] {
 }
 
 /** One card: a capability or a dimension, with how far its projects have got. */
-function GroupCard({ title, sub, inits, byId, href, i }: { title: string; sub: string; inits: Initiative[]; byId: Map<number, ProjectSummary>; href: string; i: number }) {
+function GroupCard({ title, sub, inits, dims, byId, href, i }: { title: string; sub: string; inits: Initiative[]; dims: Dimension[]; byId: Map<number, ProjectSummary>; href: string; i: number }) {
   const { t } = useT();
-  const projects = projectsOf(inits, byId);
+  const projects = [...projectsOf(inits, byId), ...directOf(dims, byId)];
   const started = inits.filter((x) => x.projectIds.some((id) => byId.has(id))).length;
   const progress = projects.length ? Math.round(projects.reduce((s, p) => s + p.progress, 0) / projects.length) : 0;
   const counts = (['on_track', 'at_risk', 'off_track', 'not_started', 'done'] as Health[]).map((h) => [h, projects.filter((p) => p.health === h).length] as const);
@@ -134,7 +146,7 @@ export function GroupGrid({ plan, level, byId, query }: { plan: Capability[]; le
           .filter((c) => hit(c.name, c.dimensions.flatMap((d) => d.initiatives)))
           .map((c, i) => {
             const inits = c.dimensions.flatMap((d) => d.initiatives);
-            return <GroupCard key={c.id} i={i} title={c.name} sub={`${t('planCapabilitySub', { d: c.dimensions.length, p: inits.length })}${c.managerUserId ? ` · ${meta.users.find((u) => u.id === c.managerUserId)?.name ?? ''}` : ''}`} inits={inits} byId={byId} href={`#/portfolio/c/${c.id}`} />;
+            return <GroupCard key={c.id} i={i} title={c.name} sub={`${t('planCapabilitySub', { d: c.dimensions.length, p: inits.length })}${c.managerUserId ? ` · ${meta.users.find((u) => u.id === c.managerUserId)?.name ?? ''}` : ''}`} inits={inits} dims={c.dimensions} byId={byId} href={`#/portfolio/c/${c.id}`} />;
           })}
       </div>
     );
@@ -146,7 +158,7 @@ export function GroupGrid({ plan, level, byId, query }: { plan: Capability[]; le
       {cap.dimensions
         .filter((d) => hit(d.name, d.initiatives))
         .map((d, i) => (
-          <GroupCard key={d.id} i={i} title={d.name} sub={`${t('planDimensionSub', { p: d.initiatives.length })}${d.managerUserId ? ` · ${meta.users.find((u) => u.id === d.managerUserId)?.name ?? ''}` : ''}`} inits={d.initiatives} byId={byId} href={`#/portfolio/d/${d.id}`} />
+          <GroupCard key={d.id} i={i} title={d.name} sub={`${t('planDimensionSub', { p: d.initiatives.length })}${d.managerUserId ? ` · ${meta.users.find((u) => u.id === d.managerUserId)?.name ?? ''}` : ''}`} inits={d.initiatives} dims={[d]} byId={byId} href={`#/portfolio/d/${d.id}`} />
         ))}
     </div>
   );
@@ -425,7 +437,7 @@ export function InitiativeDetail({ it, byId, projects, onLinked }: { it: Initiat
               .map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.code} {projectName(p, lang)}
-                  {p.initiativeId ? ` (${t('planMoves')})` : ''}
+                  {p.initiativeId || p.dimensionId ? ` (${t('planMoves')})` : ''}
                 </option>
               ))}
           </select>
@@ -438,12 +450,85 @@ export function InitiativeDetail({ it, byId, projects, onLinked }: { it: Initiat
   );
 }
 
-/** The PMO chooses, for each project, the plan project it belongs to (or none). Nothing is linked automatically. */
+/**
+ * The projects of their own in a program: linked to the program directly, so they take no plan project's place
+ * (its plan projects stay free to give a project manager and start). The PMO links and unlinks them here.
+ */
+export function ProgramProjects({ dim, byId, projects, onChanged }: { dim: Dimension; byId: Map<number, ProjectSummary>; projects: ProjectSummary[]; onChanged: () => void }) {
+  const { t, lang } = useT();
+  const { can } = useApp();
+  const toast = useToast();
+  const [adding, setAdding] = useState<number | ''>('');
+  const own = directOf([dim], byId);
+  const pmo = can('projects.edit_all');
+  if (!own.length && !pmo) return null;
+  const link = async (projectId: number, dimensionId: number | null) => {
+    try {
+      await api.post('/api/transformation/links', { links: [{ projectId, initiativeId: null, dimensionId }] });
+      setAdding('');
+      onChanged();
+      toast(t('saved'));
+    } catch (e) {
+      toast((e as Error).message, 'bad');
+    }
+  };
+  return (
+    <section className="plan-own">
+      <h2 className="plan-section">{t('planProgramProjects', { n: own.length })}</h2>
+      <p className="muted" style={{ margin: '0 0 10px', fontSize: 13 }}>{t('planProgramProjectsHint')}</p>
+      {own.length > 0 && (
+        <ul className="plan-projects plan-projects-big">
+          {own.map((p) => (
+            <li key={p.id}>
+              <a href={`#/projects/${p.id}/plan`}>
+                <span className="code">{p.code}</span>
+                <span className="plan-project-name">{projectName(p, lang)}</span>
+                <ArrowSquareOut size={13} aria-hidden />
+              </a>
+              <HealthBadge health={p.health} />
+              <span className="num">{p.progress}%</span>
+              <Meter value={p.progress} />
+              <span className="num muted">{fmtDate(p.endDate, lang)}</span>
+              {pmo && (
+                <button className="btn btn-ghost btn-sm" onClick={() => link(p.id, null)}>
+                  {t('planUnlink')}
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {pmo && (
+        <div className="plan-add">
+          <SearchSelect className="select" value={adding} aria-label={t('planLinkToProgram')} onChange={(e) => setAdding(e.target.value ? Number(e.target.value) : '')}>
+            <option value="">{t('planLinkToProgram')}</option>
+            {projects
+              .filter((p) => p.dimensionId !== dim.id)
+              .map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.code} {projectName(p, lang)}
+                  {p.initiativeId || p.dimensionId ? ` (${t('planMoves')})` : ''}
+                </option>
+              ))}
+          </SearchSelect>
+          <button className="btn btn-sm" disabled={!adding} onClick={() => adding && link(adding, dim.id)}>
+            <LinkSimple size={14} aria-hidden /> {t('planLink')}
+          </button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/**
+ * The PMO chooses, for each project, the plan project it delivers, or the program it belongs to as a project of its
+ * own (or none). Nothing is linked automatically.
+ */
 export function LinkDialog({ plan, onClose, onSaved }: { plan: Capability[]; onClose: () => void; onSaved: () => void }) {
   const { t } = useT();
   const toast = useToast();
   const [rows, setRows] = useState<PlanLink[] | null>(null);
-  const [chosen, setChosen] = useState<Record<number, number | ''>>({});
+  const [chosen, setChosen] = useState<Record<number, string>>({});
   const [busy, setBusy] = useState(false);
   // By default only the projects not linked yet: what is left to do. A project linked here stays in view until saved.
   const [onlyUnlinked, setOnlyUnlinked] = useState(true);
@@ -452,17 +537,17 @@ export function LinkDialog({ plan, onClose, onSaved }: { plan: Capability[]; onC
       .get<PlanLink[]>('/api/transformation/links')
       .then((r) => {
         setRows(r);
-        if (!r.some((x) => !x.initiativeId)) setOnlyUnlinked(false);
-        setChosen(Object.fromEntries(r.map((x) => [x.projectId, x.initiativeId ?? ''])));
+        if (!r.some((x) => !linkOf(x))) setOnlyUnlinked(false);
+        setChosen(Object.fromEntries(r.map((x) => [x.projectId, linkOf(x)])));
       })
       .catch((e) => toast((e as Error).message, 'bad'));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const changed = (rows ?? []).filter((r) => (chosen[r.projectId] || null) !== (r.initiativeId ?? null));
+  const changed = (rows ?? []).filter((r) => (chosen[r.projectId] ?? '') !== linkOf(r));
   const save = async () => {
     setBusy(true);
     try {
-      const r = await api.post<{ saved: number }>('/api/transformation/links', { links: changed.map((x) => ({ projectId: x.projectId, initiativeId: chosen[x.projectId] || null })) });
+      const r = await api.post<{ saved: number }>('/api/transformation/links', { links: changed.map((x) => linkBody(x.projectId, chosen[x.projectId] ?? '')) });
       toast(t('planLinksSaved', { n: r.saved }));
       onSaved();
     } catch (e) {
@@ -492,7 +577,7 @@ export function LinkDialog({ plan, onClose, onSaved }: { plan: Capability[]; onC
       {rows && (
         <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, margin: '0 0 12px', fontSize: 14, cursor: 'pointer' }}>
           <input type="checkbox" checked={onlyUnlinked} onChange={(e) => setOnlyUnlinked(e.target.checked)} />
-          {t('planOnlyUnlinked', { n: rows.filter((r) => !r.initiativeId).length, all: rows.length })}
+          {t('planOnlyUnlinked', { n: rows.filter((r) => !linkOf(r)).length, all: rows.length })}
         </label>
       )}
       {!rows ? (
@@ -507,28 +592,29 @@ export function LinkDialog({ plan, onClose, onSaved }: { plan: Capability[]; onC
               </tr>
             </thead>
             <tbody>
-              {rows.filter((r) => !onlyUnlinked || !r.initiativeId).length === 0 && (
+              {rows.filter((r) => !onlyUnlinked || !linkOf(r)).length === 0 && (
                 <tr>
                   <td colSpan={2} className="muted">
                     {t('planAllLinked')}
                   </td>
                 </tr>
               )}
-              {rows.filter((r) => !onlyUnlinked || !r.initiativeId).map((r) => {
+              {rows.filter((r) => !onlyUnlinked || !linkOf(r)).map((r) => {
                 const value = chosen[r.projectId] ?? '';
                 return (
-                  <tr key={r.projectId} className={(value || null) !== (r.initiativeId ?? null) ? 'plan-link-changed' : ''}>
+                  <tr key={r.projectId} className={value !== linkOf(r) ? 'plan-link-changed' : ''}>
                     <td>
                       <span className="code">{r.code}</span> <span dir="auto">{r.name}</span>
                     </td>
                     <td style={{ minWidth: 300 }}>
-                      <select className="select" value={value} onChange={(e) => setChosen({ ...chosen, [r.projectId]: e.target.value ? Number(e.target.value) : '' })}>
+                      <select className="select" value={value} onChange={(e) => setChosen({ ...chosen, [r.projectId]: e.target.value })}>
                         <option value="">{t('planNotLinked')}</option>
                         {plan.map((c) =>
                           c.dimensions.map((d) => (
                             <optgroup key={d.id} label={`${c.name} › ${d.name}`}>
+                              <option value={`d:${d.id}`}>{t('planProgramOnly', { name: d.name })}</option>
                               {d.initiatives.map((i) => (
-                                <option key={i.id} value={i.id}>
+                                <option key={i.id} value={`i:${i.id}`}>
                                   {i.name}
                                 </option>
                               ))}
@@ -546,6 +632,15 @@ export function LinkDialog({ plan, onClose, onSaved }: { plan: Capability[]; onC
       )}
     </Dialog>
   );
+}
+
+/** Where a project sits now, as the link dialog's value: 'i:ID' a plan project, 'd:ID' a program itself, '' none. */
+function linkOf(r: PlanLink): string {
+  return r.initiativeId ? `i:${r.initiativeId}` : r.dimensionId ? `d:${r.dimensionId}` : '';
+}
+function linkBody(projectId: number, v: string) {
+  const id = Number(v.slice(2));
+  return { projectId, initiativeId: v.startsWith('i:') ? id : null, dimensionId: v.startsWith('d:') ? id : null };
 }
 
 /** The PMO loads a new version of the Transformation Capabilities workbook. */

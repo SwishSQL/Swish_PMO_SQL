@@ -1620,6 +1620,23 @@ test('the transformation plan: capabilities, dimensions and plan projects, with 
 
   // Clearing a link.
   assert.equal((await owner('POST', '/api/transformation/links', { links: [{ projectId: ids.project, initiativeId: null }] })).body.saved, 1);
+
+  // A project of its own sits in a program directly: no plan project of it is taken, and the program lists it.
+  const dim = dims.find((d: any) => d.initiatives.some((i: any) => i.id === demand.id));
+  assert.equal((await owner('POST', '/api/transformation/links', { links: [{ projectId: ids.project, initiativeId: null, dimensionId: 99999 }] })).status, 400);
+  assert.equal((await owner('POST', '/api/transformation/links', { links: [{ projectId: ids.project, initiativeId: null, dimensionId: dim.id }] })).body.saved, 1);
+  const own = (await owner('GET', '/api/transformation')).body.flatMap((c: any) => c.dimensions);
+  const ownDim = own.find((d: any) => d.id === dim.id);
+  assert.deepEqual(ownDim.projectIds, [ids.project], 'the program lists it');
+  assert.ok(ownDim.initiatives.every((i: any) => !i.projectIds.includes(ids.project)), 'no plan project is taken');
+  const ownLink = (await owner('GET', '/api/transformation/links')).body.find((l: any) => l.projectId === ids.project);
+  assert.equal(ownLink.dimensionId, dim.id);
+  assert.equal(ownLink.initiativeId, null);
+  // Linking it to a plan project instead takes it out of the program's own list (one place only).
+  await owner('POST', '/api/transformation/links', { links: [{ projectId: ids.project, initiativeId: demand.id, dimensionId: dim.id }] });
+  const moved = (await owner('GET', '/api/transformation/links')).body.find((l: any) => l.projectId === ids.project);
+  assert.deepEqual([moved.initiativeId, moved.dimensionId], [demand.id, null]);
+  assert.equal((await owner('POST', '/api/transformation/links', { links: [{ projectId: ids.project, initiativeId: null }] })).body.saved, 1);
 });
 
 test('the PMO adds a program to a portfolio; nobody else can', async () => {

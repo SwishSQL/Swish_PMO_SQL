@@ -16,7 +16,7 @@ import { NewProjectDialog } from '../components/NewProject';
 import { AiProjectDialog } from '../components/AiProject';
 import { AskPortfolioDialog } from '../components/AskPortfolio';
 import { TrackerUpdateButton } from '../components/TrackerUpdate';
-import { GroupGrid, ImportPlanButton, InitiativeDetail, InitiativeList, LinkDialog, Trail, initiativesAt, locate, parseLevel, projectsOf } from '../components/PlanBrowser';
+import { GroupGrid, ImportPlanButton, InitiativeDetail, InitiativeList, LinkDialog, ProgramProjects, Trail, locate, parseLevel, projectsAt } from '../components/PlanBrowser';
 import { CountUp, spotlight, stagger } from '../lib/motion';
 import { HomeSummary } from '../components/HomeSummary';
 import { CATEGORY_PREVIEW_USERS, CategoryCards, MyMilestonesCell, categorySets } from '../components/CategoryCards';
@@ -145,13 +145,13 @@ export function Portfolio({ path = [] }: { path?: string[] }) {
   }, [msLoad.data]);
   const scope = useMemo(
     () => {
-      const base = level.kind === 'root' ? data ?? [] : projectsOf(initiativesAt(plan, level), byId);
+      const base = level.kind === 'root' ? data ?? [] : projectsAt(plan, level, byId);
       return activeCategory === 'all' ? base : base.filter((p) => sets[activeCategory].has(p.id));
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [data, plan, path.join('/'), activeCategory, sets],
   );
-  const unlinked = (data ?? []).filter((p) => !p.initiativeId);
+  const unlinked = (data ?? []).filter((p) => !p.initiativeId && !p.dimensionId);
   const today = meta.today;
   // The route map's window: two months back, four ahead.
   const window: Quarter = { id: 0, code: '', year: 0, q: 0, startsOn: `${addDays(today, -60).slice(0, 8)}01`, endsOn: addDays(`${addDays(today, 125).slice(0, 8)}01`, -1) };
@@ -173,7 +173,7 @@ export function Portfolio({ path = [] }: { path?: string[] }) {
     const q = query.trim().toLowerCase();
     return scope.filter(
       (p) =>
-        (!unlinkedOnly || !p.initiativeId) &&
+        (!unlinkedOnly || (!p.initiativeId && !p.dimensionId)) &&
         (!deptFilter || p.departmentId === deptFilter) &&
         (!healthFilter || p.health === healthFilter) &&
         (status === 'all' || (status === 'open') === (p.health !== 'done')) &&
@@ -451,6 +451,7 @@ export function Portfolio({ path = [] }: { path?: string[] }) {
       )}
       {showPlan && (level.kind === 'root' || level.kind === 'capability') && <GroupGrid plan={plan} level={level} byId={byId} query={query} />}
       {level.kind === 'dimension' && where.dimension && <InitiativeList inits={where.dimension.initiatives} byId={byId} query={query} managers={[where.dimension.managerUserId, where.capability?.managerUserId ?? null]} onChanged={reloadAll} />}
+      {level.kind === 'dimension' && where.dimension && <ProgramProjects dim={where.dimension} byId={byId} projects={data ?? []} onChanged={reloadAll} />}
       {level.kind === 'initiative' && where.initiative && <InitiativeDetail it={where.initiative} byId={byId} projects={data} onLinked={reloadAll} />}
 
       {showProjects && (

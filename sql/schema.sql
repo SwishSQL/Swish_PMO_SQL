@@ -671,6 +671,9 @@ IF COL_LENGTH(N'dbo.capabilities', N'manager_user_id') IS NULL ALTER TABLE dbo.c
 IF COL_LENGTH(N'dbo.dimensions', N'manager_user_id') IS NULL ALTER TABLE dbo.dimensions ADD manager_user_id INT NULL CONSTRAINT fk_dimensions_manager FOREIGN KEY REFERENCES dbo.users(id);
 -- The project manager given a plan project that has not started: they start it.
 IF COL_LENGTH(N'dbo.initiatives', N'manager_user_id') IS NULL ALTER TABLE dbo.initiatives ADD manager_user_id INT NULL CONSTRAINT fk_initiatives_manager FOREIGN KEY REFERENCES dbo.users(id);
+-- A project of its own that belongs to a program but delivers none of its plan projects: linked to the program
+-- directly (only when it has no plan project), so it never takes a plan project's place.
+IF COL_LENGTH(N'dbo.projects', N'dimension_id') IS NULL ALTER TABLE dbo.projects ADD dimension_id INT NULL CONSTRAINT fk_projects_dimension FOREIGN KEY REFERENCES dbo.dimensions(id);
 GO
 -- The named steps at the top of the escalation ladder: 'ibe' (Integrated Business Excellence) and 'ceo'.
 -- Settings the PMO changes in the app (such as how long a request may wait), one row each, the value as JSON.
@@ -922,6 +925,7 @@ GO
 CREATE OR ALTER TRIGGER dbo.trg_dimensions_delete ON dbo.dimensions INSTEAD OF DELETE AS
 BEGIN
   SET NOCOUNT ON;
+  UPDATE dbo.projects SET dimension_id = NULL WHERE dimension_id IN (SELECT id FROM deleted);
   DELETE FROM dbo.initiatives WHERE dimension_id IN (SELECT id FROM deleted);
   DELETE FROM dbo.dimensions WHERE id IN (SELECT id FROM deleted);
 END;

@@ -38,7 +38,7 @@ transformationRouter.get(
     for (const r of mine) scope.add(r.id);
     res.json(
       plan
-        .map((c) => ({ ...c, dimensions: c.dimensions.map((d) => ({ ...d, initiatives: d.initiatives.filter((i) => scope.has(i.id)) })).filter((d) => d.initiatives.length > 0) }))
+        .map((c) => ({ ...c, dimensions: c.dimensions.map((d) => ({ ...d, initiatives: d.initiatives.filter((i) => scope.has(i.id)) })).filter((d) => d.initiatives.length > 0 || d.projectIds.length > 0) }))
         .filter((c) => c.dimensions.length > 0),
     );
   }),
@@ -199,7 +199,10 @@ transformationRouter.get(
   }),
 );
 
-/** Sets (or clears) the plan project of projects: { links: [{ projectId, initiativeId | null }] }. */
+/**
+ * Sets (or clears) where projects sit in the plan: { links: [{ projectId, initiativeId | null, dimensionId? }] }. A
+ * project delivers one plan project, or (a project of its own) belongs to a program directly: never both.
+ */
 transformationRouter.post(
   '/transformation/links',
   route(async (req, res) => {
@@ -208,21 +211,29 @@ transformationRouter.post(
     if (!Array.isArray(links) || links.length > 2000) throw new HttpError(400, 'Send the links to save.');
     let saved = 0;
     await db.tx(async (q) => {
-      for (const l of links as { projectId: unknown; initiativeId: unknown }[]) {
+      for (const l of links as { projectId: unknown; initiativeId: unknown; dimensionId?: unknown }[]) {
         const projectId = Number(l?.projectId);
-        const initiativeId = l?.initiativeId === null || l?.initiativeId === '' ? null : Number(l?.initiativeId);
-        if (!Number.isInteger(projectId) || (initiativeId !== null && !Number.isInteger(initiativeId))) throw new HttpError(400, 'A link is not valid.');
+        const id = (v: unknown) => (v === null || v === undefined || v === '' ? null : Number(v));
+        const initiativeId = id(l?.initiativeId);
+        // The program only when there is no plan project: the plan project already says which program it is in.
+        const dimensionId = initiativeId === null ? id(l?.dimensionId) : null;
+        if (!Number.isInteger(projectId) || [initiativeId, dimensionId].some((x) => x !== null && !Number.isInteger(x))) throw new HttpError(400, 'A link is not valid.');
         if (initiativeId !== null) {
           const { rows } = await q.query('SELECT 1 FROM initiatives WHERE id = $1', [initiativeId]);
           if (!rows[0]) throw new HttpError(400, 'A plan project in the links does not exist.');
         }
+        if (dimensionId !== null) {
+          const { rows } = await q.query('SELECT 1 FROM dimensions WHERE id = $1', [dimensionId]);
+          if (!rows[0]) throw new HttpError(400, 'A program in the links does not exist.');
+        }
         const { rowCount } = await q.query(
-          'UPDATE projects SET initiative_id = $2 WHERE id = $1 AND (initiative_id <> $2 OR (initiative_id IS NULL AND $2 IS NOT NULL) OR (initiative_id IS NOT NULL AND $2 IS NULL))',
-          [projectId, initiativeId],
+          `UPDATE projects SET initiative_id = $2, dimension_id = $3
+            WHERE id = $1 AND (ISNULL(initiative_id, -1) <> ISNULL($2, -1) OR ISNULL(dimension_id, -1) <> ISNULL($3, -1))`,
+          [projectId, initiativeId, dimensionId],
         );
         if (rowCount > 0) {
           saved += 1;
-          await logActivity(q, projectId, req.user!.id, 'project.plan_linked', { initiativeId });
+          await logActivity(q, projectId, req.user!.id, 'project.plan_linked', { initiativeId, dimensionId });
         }
       }
     });
