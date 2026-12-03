@@ -5814,3 +5814,18 @@ mark.mention { background: color-mix(in oklab, var(--accent, #0f766e) 16%, trans
 .fu-sla-row { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin-top: 10px; }
 .wait-line { display: inline; }
 .my-requests { margin-bottom: 16px; }
+
+/* New project requests: a program manager asks, the PMO approves or rejects. */
+.pr-list { margin: 0 0 18px; }
+.pr-rows { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.pr-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; }
+.pr-row[data-status='pending'] { border-color: var(--warn); }
+.pr-main { display: grid; gap: 3px; flex: 1 1 320px; min-width: 0; }
+.pr-main .muted { font-size: 13px; }
+.pr-by { font-size: 12px !important; }
+.pr-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pr-reject { display: flex; gap: 8px; flex: 1 1 100%; }
+.pr-reject .input { flex: 1; }
+.tag.tag-ok { color: var(--ok); }
+.tag.tag-bad { color: var(--bad); }
+.plan-head-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }

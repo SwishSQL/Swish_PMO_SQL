@@ -186,7 +186,7 @@ function icon(kind: string) {
   if (kind === 'escalation.raised' || kind === 'request.escalated') return <Siren size={16} />;
   if (kind === 'request.reminder') return <BellRinging size={16} />;
   if (kind === 'mention') return <At size={16} />;
-  if (kind === 'team.added' || kind === 'owner.requested' || kind === 'owner.decided' || kind === 'task.assigned' || kind === 'project.assigned' || kind === 'project.plan_started' || kind === 'project.owner') return <UserPlus size={16} />;
+  if (kind === 'team.added' || kind === 'owner.requested' || kind === 'owner.decided' || kind === 'task.assigned' || kind === 'project.assigned' || kind === 'project.plan_started' || kind === 'project.request' || kind === 'project.request_decided' || kind === 'project.owner') return <UserPlus size={16} />;
   if (kind.startsWith('closure.') || kind.startsWith('change.')) return <SealCheck size={16} />;
   return <Megaphone size={16} />;
 }
@@ -195,6 +195,8 @@ function icon(kind: string) {
 export function link(n: Notification): string {
   if (n.kind === 'reminder.daily') return '#/my-work';
   if (n.kind === 'plan.start') return `#/portfolio/d/${(n.data as any)?.dimensionId ?? ''}`;
+  if (n.kind === 'project.request') return '#/follow-up';
+  if (n.kind === 'project.request_decided' && !n.projectId) return `#/portfolio/d/${(n.data as any)?.dimensionId ?? ''}`;
   if (n.kind === 'owner.requested') return '#/assignments';
   if (n.kind === 'reminder.weekly') return '#/updates';
   if ((n.kind.startsWith('change.') || (n.kind.startsWith('request.') && (n.data as any)?.what === 'change')) && n.projectId) return `#/projects/${n.projectId}/changes`;
@@ -227,6 +229,10 @@ export function text(n: Notification, t: T, lang: 'en' | 'ar'): string {
       return t('n_teamAdded', { by: d.by, project: d.project });
     case 'project.assigned':
       return t('n_projectAssigned', { by: d.by, project: d.project });
+    case 'project.request':
+      return t('n_projectRequest', { by: d.by, name, program: iso(raw.program) });
+    case 'project.request_decided':
+      return t(raw.decision === 'approve' ? 'n_projectRequestApproved' : 'n_projectRequestRejected', { by: d.by, name, reason: d.reason });
     case 'project.plan_started':
       return t('n_planStarted', { by: d.by, project: d.project });
     case 'project.owner':

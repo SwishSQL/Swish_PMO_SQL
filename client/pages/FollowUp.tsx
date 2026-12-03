@@ -10,6 +10,7 @@ import { deptName, fmtDate } from '../lib/format';
 import { SPRING } from '../lib/motion';
 import { ErrorState, PageSkeleton } from '../components/ui';
 import { SearchSelect } from '../components/SearchSelect';
+import { ProjectRequests } from '../components/ProjectRequests';
 
 // The PMO's Follow-up page: every request waiting for a decision (change requests, deadline moves, project closures)
 // and every open escalation, with where each one waits and for how many working days. A request nobody acts on is
@@ -79,6 +80,8 @@ export function FollowUp() {
           <p className="page-sub">{t('fu_sub', { r: data.sla.remind, e: data.sla.escalate, f: data.sla.final })}</p>
         </div>
       </div>
+
+      <ProjectRequests pendingOnly />
 
       <div className="fu-kpis">
         <div className="mt-kpi">

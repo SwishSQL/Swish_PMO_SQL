@@ -24,6 +24,8 @@ export type NotificationKind =
   | 'project.assigned'
   | 'project.owner'
   | 'project.plan_started'
+  | 'project.request'
+  | 'project.request_decided'
   | 'change.pending'
   | 'change.decided'
   | 'closure.requested'
