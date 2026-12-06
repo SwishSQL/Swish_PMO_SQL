@@ -5829,3 +5829,28 @@ mark.mention { background: color-mix(in oklab, var(--accent, #0f766e) 16%, trans
 .tag.tag-ok { color: var(--ok); }
 .tag.tag-bad { color: var(--bad); }
 .plan-head-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+
+/* Short screens (a laptop at 125% zoom, a small window): the sidebar tightens so every page and the account fit,
+   and scrolls rather than cut its foot off when even that is not enough. Phones keep their own menu. */
+@media (min-width: 861px) {
+  .sidebar,
+  .shell.rail .sidebar {
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: rgb(255 255 255 / 0.18) transparent;
+  }
+}
+@media (min-width: 861px) and (max-height: 880px) {
+  .sidebar { padding-top: 14px; gap: 2px; }
+  .sidebar .brand { padding-bottom: 10px; }
+  .sidebar .search-trigger { margin-bottom: 4px; }
+  .sidebar .nav-link { padding-block: 6px; }
+  .sidebar .qpulse { margin: 8px 4px 4px; padding: 8px 10px 10px; }
+  .sidebar-foot { padding-top: 8px; gap: 4px; }
+}
+@media (min-width: 861px) and (max-height: 720px) {
+  .sidebar .nav-link { padding-block: 4px; }
+  .sidebar .brand { padding-bottom: 6px; }
+}
