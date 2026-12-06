@@ -5,3 +5,6 @@ dist/
 *.log
 .DS_Store
 data/
+# settings copies such as .env.bak-<date> hold real values; .env.example is the template
+.env.*
+!.env.example

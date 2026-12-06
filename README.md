@@ -346,6 +346,38 @@ anything else opens (the server refuses every other request until they have). No
   `MAIL_FROM` in the server's `.env` (never committed). Without them the button is not shown and everything
   works as before. `MAIL_CC` is deliberately **not** read for these emails. Tests use a stand-in mail server.
 
+## SWiSH World single sign-on
+
+SWiSH World (world.swishhh.net, the company's task hub) opens SWiSH PMO without the sign-in form. Its Apps tile and
+its task links send the browser to `GET /api/sso/handoff?token=<JWT>` with a 60-second token (HS256, issuer
+`swish-task-hub`, audience `PMO`) that carries the person's e-mail. `server/routes/sso.ts` verifies it with the shared
+secret (`server/sso.ts`: plain `node:crypto`, no JWT library, the algorithm pinned to HS256), finds the **active** account
+with that e-mail, stamps `last_login_at`, creates the same `pmo_session` cookie as `POST /api/auth/login`
+(`createSession()` in `server/auth.ts`) and answers a 302 to the page asked for (`/#/projects/12/plan?task=345`, or
+`/` for the tile). The route is mounted above `requireAuth`, so it is public; nothing else in the app changes.
+
+- `.env`: `TASK_HUB_SSO_SECRET` (the same 64-character value as `SSO_SECRET_PMO` in SWiSH World's `.env`; shorter
+  than 32 characters counts as missing and the route answers 500 "TASK_HUB_SSO_SECRET is not configured on SWiSH PMO")
+  and, optionally, `TASK_HUB_SOURCE_CODE` (the audience, default `PMO`). `APP_URL` gives the public host for the
+  return-address check. `README-SSO.txt` has the exact lines; `redeploy-sso.bat` restarts the service and checks.
+- The token's role is ignored: permissions always come from the account's role here. Accounts are never created: an
+  e-mail without an account lands on the sign-in page (`/login?sso=no-user`), a switched-off account with `?sso=disabled`.
+  An identity mapping from SWiSH World (Settings -> Identity mapping) is tried only when no e-mail matches and may
+  only point at an account with the same e-mail that is not a PMO admin, a system admin or an owner
+  (`?sso=mapping-refused`). Two active accounts with one e-mail cannot exist (the column is unique); `?sso=ambiguous`
+  is kept for parity with the other apps. The sign-in page shows one line for each (`client/pages/Login.tsx`).
+- An account that is active but has no password yet (`must_set_password = 1`) or is still on an emailed temporary
+  password (`temp_password = 1`) **is signed in**: SWiSH World has already verified the mailbox. The temporary-password
+  gate still applies afterwards (the person chooses a password before anything else opens).
+- `returnUrl` is honoured only on this app's own host (`APP_URL`, `pmo.swishhh.net`, the forwarded host), never for
+  `/api/*` or the sign-in page, and the `Location` is always a relative path, so a token can never send the browser
+  elsewhere.
+- A bad or expired token answers 401 in plain text (the clock tolerance is 5 s: the hub runs on the same server);
+  60 failed handoffs per address in 15 minutes answer 429 (a good token never counts; the limit keys on the address IIS
+  ARR forwards in `X-Forwarded-For`). The app never writes the token or the request URL to its log; IIS's own W3C log
+  still records the query string unless the `cs-uri-query` field is switched off for the site. Tests: `test/sso.test.ts`
+  (the token check, the host check, the landing path, the mapping rule).
+
 ## The project assistant
 
 On the Portfolio page, a department head (or the company owner, or the PMO) can choose **Create with the assistant**

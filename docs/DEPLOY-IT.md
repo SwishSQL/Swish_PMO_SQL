@@ -77,6 +77,21 @@ again at every start).
 5. The first start prints each owner's one-time setup link (`/#/activate/<token>`) in the log. Each owner opens theirs, chooses a
    password, and adds the other people from **Users & permissions**. No password is ever kept in code or in `.env`.
 
+## SWiSH World single sign-on
+
+SWiSH World (the task hub, world.swishhh.net) signs people in through `GET /api/sso/handoff` with a 60-second signed
+token (README, "SWiSH World single sign-on"). Two more lines in `.env`, then restart the service:
+
+```
+TASK_HUB_SSO_SECRET=<the value of SSO_SECRET_PMO in SWiSH World's .env, 64 characters>
+TASK_HUB_SOURCE_CODE=PMO
+```
+
+`README-SSO.txt` has the exact lines and `redeploy-sso.bat` (run as Administrator) stops the service, installs, builds,
+starts it and checks that `http://127.0.0.1:8090/api/sso/handoff` answers **401** (the secret is in place, the token is
+missing). **500** means `TASK_HUB_SSO_SECRET` is missing or shorter than 32 characters in the `.env` the service reads;
+**200** means an old build without the route is running.
+
 ## Moving the data from the PostgreSQL edition
 
 The running system keeps its data in PostgreSQL (Railway). The PostgreSQL edition's own backup file is a PostgreSQL script and cannot be

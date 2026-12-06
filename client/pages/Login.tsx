@@ -19,6 +19,7 @@ import {
 import { api, ApiError } from '../api';
 import { useToast } from '../lib/app';
 import { useT } from '../lib/i18n';
+import type { Key } from '../lib/i18n';
 import { EASE_OUT, spotlight, stagger } from '../lib/motion';
 import { BrandMark } from '../components/ui';
 import { MIN_PASSWORD } from '../../shared/permissions';
@@ -91,6 +92,17 @@ function LoginMap() {
 
 const DOMAIN = '@swishhh.net';
 
+/**
+ * Why SWiSH World's single sign-on (GET /api/sso/handoff) sent the person back here instead of signing them in:
+ * it lands on /login?sso=<reason>&email=<their address>, and the line for that reason is shown under the form.
+ */
+const SSO_NOTICES: Record<string, Key> = {
+  'no-user': 'ssoNoUser',
+  disabled: 'ssoDisabled',
+  'mapping-refused': 'ssoMappingRefused',
+  ambiguous: 'ssoAmbiguous',
+};
+
 /** 0-4: length, mixed case, digits, symbols. Shown only when choosing a password. */
 function strength(pw: string): number {
   if (pw.length < MIN_PASSWORD) return 0;
@@ -125,6 +137,8 @@ export function Login({ onSignedIn, invite, onLeaveInvite }: { onSignedIn: () =>
   // Whether the server can email a first password (mail is set up), and what came of asking for one.
   const [emailSignIn, setEmailSignIn] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  // Sent back by SWiSH World's single sign-on: the reason it could not sign the person in, and who they are.
+  const [sso, setSso] = useState<{ reason: string; email: string } | null>(null);
   const [asking, setAsking] = useState(false);
   const [card, animateCard] = useAnimate();
   const passRef = useRef<HTMLInputElement>(null);
@@ -134,6 +148,19 @@ export function Login({ onSignedIn, invite, onLeaveInvite }: { onSignedIn: () =>
       .get<{ emailSignIn: boolean }>('/api/auth/config')
       .then((c) => setEmailSignIn(c.emailSignIn))
       .catch(() => undefined);
+  }, []);
+
+  // Back from SWiSH World (/login?sso=no-user&email=...): say why, put their email in the form, and put the address
+  // back to "/" so a reload or a bookmark does not repeat it. The hash router never reads the path or the query.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const reason = params.get('sso');
+    if (!reason) return;
+    const who = (params.get('email') ?? '').trim();
+    if (who) setEmail(who);
+    // Own keys only: "constructor" or "toString" in the address would pass an `in` check and hand t() a function.
+    if (Object.prototype.hasOwnProperty.call(SSO_NOTICES, reason)) setSso({ reason, email: who });
+    window.history.replaceState(null, '', '/' + window.location.hash);
   }, []);
 
   useEffect(() => {
@@ -173,6 +200,7 @@ export function Login({ onSignedIn, invite, onLeaveInvite }: { onSignedIn: () =>
     if (needsDomain) setEmail(fullEmail);
     setPhase('busy');
     setError(null);
+    setSso(null);
     try {
       if (settingUp) {
         if (confirm !== password) throw new Error(t('passwordsDiffer'));
@@ -206,6 +234,7 @@ export function Login({ onSignedIn, invite, onLeaveInvite }: { onSignedIn: () =>
     setAsking(true);
     setError(null);
     setNotice(null);
+    setSso(null);
     try {
       await api.post('/api/auth/first-access', { email: fullEmail });
       if (needsDomain) setEmail(fullEmail);
@@ -396,6 +425,12 @@ export function Login({ onSignedIn, invite, onLeaveInvite }: { onSignedIn: () =>
               <motion.div key="notice" className="login-note" role="status" initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}>
                 <EnvelopeSimple size={14} weight="fill" aria-hidden />
                 {notice}
+              </motion.div>
+            )}
+            {sso && !error && (
+              <motion.div key="sso" className="login-note" role="status" initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}>
+                <WarningCircle size={14} weight="fill" aria-hidden />
+                {t(SSO_NOTICES[sso.reason], { email: sso.email || '?' })}
               </motion.div>
             )}
             {error && (

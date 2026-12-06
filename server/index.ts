@@ -9,6 +9,7 @@ import { db, dbKind, initDb } from './db';
 import { HttpError, requireAuth } from './auth';
 import { inboundRouter } from './routes/inbound';
 import { authRouter } from './routes/auth';
+import { ssoRouter } from './routes/sso';
 import { metaRouter } from './routes/meta';
 import { projectsRouter } from './routes/projects';
 import { attachmentsRouter } from './routes/attachments';
@@ -91,6 +92,9 @@ app.get('/api/health', async (_req, res) => {
   }
 });
 app.use('/api/auth', authRouter);
+// SWiSH World (the task hub) signs people in with a 60-second signed token: no session yet, so it lives here, above
+// requireAuth, next to the sign-in form's own routes (server/routes/sso.ts).
+app.use('/api/sso', ssoRouter);
 // Replies by email come from the mail service, not a signed-in person: the route checks its own secret.
 app.use('/api', inboundRouter);
 // Everything below needs a session. Checked once here, not once per router.
