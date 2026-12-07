@@ -588,7 +588,7 @@ export function LinkDialog({ plan, onClose, onSaved }: { plan: Capability[]; onC
             <thead>
               <tr>
                 <th>{t('project')}</th>
-                <th>{t('planProject')}</th>
+                <th>{t('planLinkProgram')}</th>
               </tr>
             </thead>
             <tbody>
@@ -609,18 +609,21 @@ export function LinkDialog({ plan, onClose, onSaved }: { plan: Capability[]; onC
                     <td style={{ minWidth: 300 }}>
                       <select className="select" value={value} onChange={(e) => setChosen({ ...chosen, [r.projectId]: e.target.value })}>
                         <option value="">{t('planNotLinked')}</option>
-                        {plan.map((c) =>
-                          c.dimensions.map((d) => (
-                            <optgroup key={d.id} label={`${c.name} › ${d.name}`}>
-                              <option value={`d:${d.id}`}>{t('planProgramOnly', { name: d.name })}</option>
-                              {d.initiatives.map((i) => (
-                                <option key={i.id} value={`i:${i.id}`}>
-                                  {i.name}
-                                </option>
-                              ))}
-                            </optgroup>
-                          )),
-                        )}
+                        {/* A project already delivering a plan project keeps that link until it is moved to a program. */}
+                        {r.initiativeId && (() => {
+                          const at = plan.flatMap((c) => c.dimensions.flatMap((d) => d.initiatives.filter((i) => i.id === r.initiativeId).map((i) => `${c.name} › ${d.name} › ${i.name}`)))[0];
+                          return at ? <option value={`i:${r.initiativeId}`}>{t('planLinkNow', { at })}</option> : null;
+                        })()}
+                        {/* The portfolios and their programs only: a project is placed in a program, never on a plan project here. */}
+                        {plan.map((c) => (
+                          <optgroup key={c.id} label={c.name}>
+                            {c.dimensions.map((d) => (
+                              <option key={d.id} value={`d:${d.id}`}>
+                                {d.name}
+                              </option>
+                            ))}
+                          </optgroup>
+                        ))}
                       </select>
                     </td>
                   </tr>
