@@ -148,9 +148,12 @@ export function can(req: Request, perm: Permission): boolean {
   return req.perms?.has(perm) ?? false;
 }
 
-/** Owner, or a system admin the owner appointed. Roles alone never grant this. */
+/**
+ * Accounts and roles: the owner, a system admin the owner appointed, and the PMO (a role with projects.edit_all).
+ * Appointing or removing a system admin, and the owner's own account, stay with the owner.
+ */
 export function canManageAccounts(req: Request): boolean {
-  return !!req.user && req.user.active && (isOwner(req.user.email) || req.user.systemAdmin);
+  return !!req.user && req.user.active && (isOwner(req.user.email) || req.user.systemAdmin || can(req, 'projects.edit_all'));
 }
 
 /** Accounts and roles: the owner and the system admins the owner appointed. */

@@ -2422,6 +2422,19 @@ test('work across departments: asked of the other department, decided by its hea
   assert.equal(team.status, 200, JSON.stringify(team.body));
 });
 
+test('a PMO admin manages accounts like a system admin; the owner alone appoints system admins', async () => {
+  const pmoAdmin = client();
+  const email = 'pmo.admin.test@swishhh.net';
+  const made = await owner('POST', '/api/users', { email, name: 'Paula PMO', roleId: 'admin' });
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  await activate(pmoAdmin, tokenOf(email));
+  assert.equal((await pmoAdmin('GET', '/api/meta')).body.canManageUsers, true, 'sees Users & permissions');
+  const added = await pmoAdmin('POST', '/api/users', { email: 'added.by.pmo@swishhh.net', name: 'Added By PMO', roleId: 'member' });
+  assert.equal(added.status, 201, JSON.stringify(added.body));
+  assert.equal((await pmoAdmin('POST', '/api/users', { email: 'sysadmin.by.pmo@swishhh.net', name: 'No', roleId: 'member', systemAdmin: true })).status, 403, 'only the owner appoints a system admin');
+  assert.equal((await pm('GET', '/api/meta')).body.canManageUsers, false, 'a project manager does not');
+});
+
 test('the staff directory: kept by system admins, read by the PMO, linked to accounts by email, no loops', async () => {
   const boss = await owner('POST', '/api/staff', { name: 'Org Boss', email: 'org.boss@swishhh.net', departmentId: ids.deptA, position: 'Head' });
   assert.equal(boss.status, 201, JSON.stringify(boss.body));
