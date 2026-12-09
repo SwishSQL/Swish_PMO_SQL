@@ -5,7 +5,7 @@ import type { Queryable } from '../db';
 import { HttpError, can, canEditProject, seesProjectInternals, withoutInternals, canGovernProject, canViewProject, isMyTask, requirePermission, route, seesAllProjects, seesWholePlan } from '../auth';
 import { mapDependency, mapMilestoneUpdate, mapNote, mapRisk, mapTask, mapUpdate } from '../mappers';
 import { assertMilestonesDone, listProjects, loadDetail, logActivity, nextProjectCode, refreshStatus, resync, runProjectIds, setClosureMilestone } from '../service';
-import { linkPeople } from '../people';
+import { linkPeople, splitList } from '../people';
 import { deciders, notify, accountsNamed } from '../notify';
 import { loadCalendar } from '../calendar';
 import { projectVisibleSql, taskVisibleSql } from '../visibility';
@@ -824,6 +824,25 @@ projectsRouter.patch(
     if ('notes' in b) set('notes', optStr(b.notes, 'Notes'));
     if ('ownerName' in b) set('owner_name', optStr(b.ownerName, 'Owner', 160));
     if ('coOwners' in b) set('co_owners', optStr(b.coOwners, 'Co-owners', 300));
+    // One co-owner added or removed ({ addCoOwner } / { removeCoOwner }), applied to the list as it is saved now,
+    // never to an older copy a screen may still show: a second name never drops the first. Written only if the list
+    // has not changed since it was read (two people at once each get their name in).
+    const addCo = 'addCoOwner' in b ? optStr(b.addCoOwner, 'Co-owner', 160) : null;
+    const removeCo = 'removeCoOwner' in b ? optStr(b.removeCoOwner, 'Co-owner', 160) : null;
+    if (addCo || removeCo) {
+      for (let tries = 0; ; tries++) {
+        const { rows: cur } = await db.query('SELECT co_owners FROM tasks WHERE id = $1', [taskId]);
+        const old: string = cur[0]?.co_owners ?? '';
+        const list = splitList(old).filter((n) => n !== removeCo);
+        if (addCo && !list.includes(addCo)) list.push(addCo);
+        const next = list.join(', ');
+        if (next.length > 300) throw new HttpError(400, 'Co-owners: the list is too long.');
+        if (next === old) break;
+        const { rowCount } = await db.query("UPDATE tasks SET co_owners = $2 WHERE id = $1 AND ISNULL(co_owners, N'') = $3", [taskId, next || null, old]);
+        if (rowCount > 0) break;
+        if (tries >= 4) throw new HttpError(409, 'Someone else is changing the co-owners right now. Try again.');
+      }
+    }
     if ('responsibleDept' in b) set('responsible_dept', optStr(b.responsibleDept, 'Responsible department', 160));
     if ('escalateTo' in b) set('escalate_to', optStr(b.escalateTo, 'Escalate to', 160));
     if ('blocker' in b) {
@@ -858,9 +877,10 @@ projectsRouter.patch(
       }
       set('parent_id', parentId);
     }
-    if (!sets.length) throw new HttpError(400, 'Nothing to change.');
+    // A co-owner added or removed was saved above, on its own.
+    if (!sets.length && !addCo && !removeCo) throw new HttpError(400, 'Nothing to change.');
     await db.tx(async (q) => {
-      await q.query(`UPDATE tasks SET ${sets.join(', ')} WHERE id = $1`, vals);
+      if (sets.length) await q.query(`UPDATE tasks SET ${sets.join(', ')} WHERE id = $1`, vals);
       if (changeReason) {
         await q.query(
           `INSERT INTO deadline_changes (task_id, from_date, to_date, reason, requested_by, status, decided_by, decided_at)
@@ -904,7 +924,7 @@ projectsRouter.patch(
     if ('assigneeId' in b && b.assigneeId && Number(b.assigneeId) !== task.assigneeId) {
       await notify(db, [Number(b.assigneeId)], { kind: 'task.assigned', projectId, taskId, data: { name: task.name, by: req.user!.name } }, req.user!.id);
     }
-    if ('coOwners' in b || 'ownerName' in b) {
+    if ('coOwners' in b || 'addCoOwner' in b || 'removeCoOwner' in b || 'ownerName' in b) {
       const { rows: before } = await db.query('SELECT user_id FROM task_coowners WHERE task_id = $1', [taskId]);
       await db.query('DELETE FROM task_coowners WHERE task_id = $1', [taskId]);
       await linkPeople();

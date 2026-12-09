@@ -185,7 +185,9 @@ export function SearchSelect({
                     className={`search-select-opt${i === active ? ' active' : ''}${o.value === String(value ?? '') ? ' chosen' : ''}${o.disabled ? ' disabled' : ''}`}
                     onMouseEnter={() => setActive(i)}
                     onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => pick(o)}
+                    // The list sits inside the field's <label>: without preventDefault the browser also "clicks" the
+                    // label's first button, such as the × of the first co-owner chip, which removed that co-owner.
+                    onClick={(e) => (e.preventDefault(), pick(o))}
                   >
                     <span dir="auto" className={o.value === '' ? 'muted' : ''}>
                       {o.label}
