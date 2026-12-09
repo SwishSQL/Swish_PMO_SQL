@@ -2605,6 +2605,22 @@ test('whoever is given something is told: a risk, a co-ownership, a meeting acti
   assert.ok(acts.some((a: any) => a.noteKind === 'risk.assigned') && acts.some((a: any) => a.noteKind === 'task.coowner'), 'and both wait in the pop-up');
 });
 
+test('co-owners are added and removed one at a time, on the saved list: a second never drops the first', async () => {
+  const mk = await owner('POST', '/api/projects', { name: 'Co-owner list', departmentId: ids.deptA, managerId: ids.pm, sponsor: 'Sponsor', startDate: sun, endDate: addDays(sun, 20), milestones: [{ name: 'Co step', date: addDays(sun, 5) }] });
+  const ms = mk.body.tasks.find((t: any) => t.name === 'Co step');
+  const users = (await owner('GET', '/api/meta')).body.users;
+  const [a, b2] = [users.find((u: any) => u.id === ids.member).name, users.find((u: any) => u.id === ids.head).name];
+  const co = async () => (await owner('GET', `/api/projects/${mk.body.project.id}`)).body.tasks.find((t: any) => t.id === ms.id).coOwners;
+  assert.equal((await pm('PATCH', `/api/tasks/${ms.id}`, { addCoOwner: a })).status, 200);
+  // Both at once, as two screens would: each name is added to what is saved.
+  await Promise.all([pm('PATCH', `/api/tasks/${ms.id}`, { addCoOwner: b2 }), pm('PATCH', `/api/tasks/${ms.id}`, { addCoOwner: a })]);
+  assert.equal(await co(), `${a}, ${b2}`);
+  assert.equal((await pm('PATCH', `/api/tasks/${ms.id}`, { removeCoOwner: a })).status, 200);
+  assert.equal(await co(), b2);
+  await pm('PATCH', `/api/tasks/${ms.id}`, { removeCoOwner: b2 });
+  assert.equal(await co(), null);
+});
+
 test('the AI project manager reminds owners on a switched-on project, once per step; insights are for the PMO', async () => {
   const due = addDays(sun, 4);
   const mk = await owner('POST', '/api/projects', { name: 'AI follows', departmentId: ids.deptA, managerId: ids.pm, sponsor: 'Sponsor', startDate: sun, endDate: addDays(sun, 20), milestones: [{ name: 'AI step', date: due }] });

@@ -237,8 +237,8 @@ export function TaskPanel(p: Props) {
   const authorOf = (u: MilestoneUpdate) => (u.authorId ? p.users.find((x) => x.id === u.authorId)?.name : null) ?? t('fromTrackerImport');
 
   const people = p.users.filter((u) => u.active).sort((a, b) => a.name.localeCompare(b.name));
-  const personSelect = (value: string, onPick: (name: string | null) => void, label: string, empty: string) => (
-    <SearchSelect people className="select" aria-label={label} value={value} disabled={lockPlan} onChange={(e) => onPick(e.target.value || null)}>
+  const personSelect = (value: string, onPick: (name: string | null) => void, label: string, empty: string, busy = false) => (
+    <SearchSelect people className="select" aria-label={label} value={value} disabled={lockPlan || busy} onChange={(e) => onPick(e.target.value || null)}>
       <option value="">{empty}</option>
       {value && !people.some((u) => u.name === value) && <option value={value}>{t('noAccountName', { n: value })}</option>}
       {people.map((u) => (
@@ -248,6 +248,17 @@ export function TaskPanel(p: Props) {
       ))}
     </SearchSelect>
   );
+  // A co-owner is added or removed one at a time, and the server applies it to the saved list; the picker waits
+  // for the answer, so the next pick starts from what was saved.
+  const [coBusy, setCoBusy] = useState(false);
+  const saveCo = async (change: { addCoOwner: string } | { removeCoOwner: string }) => {
+    setCoBusy(true);
+    try {
+      await p.onPatch(change as unknown as Partial<Task>);
+    } finally {
+      setCoBusy(false);
+    }
+  };
   const coList = (task.coOwners ?? '')
     .split(/\s*[,،]\s*/)
     .map((s) => s.trim())
@@ -605,14 +616,14 @@ export function TaskPanel(p: Props) {
                   <span key={n} className="flag-chip">
                     {n}
                     {!lockPlan && (
-                      <button type="button" className="chip-x" aria-label={t('remove')} onClick={() => p.onPatch({ coOwners: coList.filter((x) => x !== n).join(', ') || null })}>
+                      <button type="button" className="chip-x" aria-label={t('remove')} disabled={coBusy} onClick={() => saveCo({ removeCoOwner: n })}>
                         ×
                       </button>
                     )}
                   </span>
                 ))}
                 {!lockPlan &&
-                  personSelect('', (n) => n && !coList.includes(n) && p.onPatch({ coOwners: [...coList, n].join(', ') }), t('coOwners'), t('addCoOwner'))}
+                  personSelect('', (n) => n && !coList.includes(n) && saveCo({ addCoOwner: n }), t('coOwners'), t('addCoOwner'), coBusy)}
               </div>
             </Field>
             <Field label={t('responsibleDept')}>
