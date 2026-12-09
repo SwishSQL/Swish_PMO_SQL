@@ -79,6 +79,15 @@ GO
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'users_invite_idx' AND object_id = OBJECT_ID(N'dbo.users'))
 CREATE UNIQUE INDEX users_invite_idx ON dbo.users(invite_token_hash) WHERE invite_token_hash IS NOT NULL;
 GO
+-- Forgot password: a one-time link the person asks for by email (only the SHA-256 of its token is kept). Their
+-- password keeps working until the link is used.
+IF COL_LENGTH(N'dbo.users', N'reset_token_hash') IS NULL ALTER TABLE dbo.users ADD reset_token_hash NVARCHAR(128) NULL;
+IF COL_LENGTH(N'dbo.users', N'reset_expires_at') IS NULL ALTER TABLE dbo.users ADD reset_expires_at DATETIMEOFFSET(3) NULL;
+IF COL_LENGTH(N'dbo.users', N'reset_sent_at') IS NULL ALTER TABLE dbo.users ADD reset_sent_at DATETIMEOFFSET(3) NULL;
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'users_reset_idx' AND object_id = OBJECT_ID(N'dbo.users'))
+CREATE UNIQUE INDEX users_reset_idx ON dbo.users(reset_token_hash) WHERE reset_token_hash IS NOT NULL;
+GO
 
 IF OBJECT_ID(N'dbo.sessions', N'U') IS NULL
 CREATE TABLE dbo.sessions (

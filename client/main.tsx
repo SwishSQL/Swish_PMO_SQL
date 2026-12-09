@@ -111,6 +111,18 @@ function App() {
         onLeaveInvite={() => navigate('/portfolio')}
       />
     );
+  } else if (route[0] === 'reset' && route[1]) {
+    // A forgot-password link: choosing the new password signs in as that account.
+    body = (
+      <Login
+        reset={route[1]}
+        onSignedIn={() => {
+          navigate('/portfolio');
+          reloadMeta();
+        }}
+        onLeaveInvite={() => navigate('/portfolio')}
+      />
+    );
   } else if (state === 'loading') {
     body = (
       <div style={{ padding: 40 }}>

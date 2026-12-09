@@ -16,7 +16,7 @@ import { mapUser } from '../mappers';
 import { str } from '../validate';
 import { isCompanyEmail, COMPANY_DOMAIN, MIN_PASSWORD } from '../../shared/permissions';
 import { logActivity } from '../service';
-import { mailEnabled, passwordEmail, sendMail } from '../mail';
+import { appBase, mailEnabled, passwordEmail, resetEmail, sendMail } from '../mail';
 
 export const authRouter = Router();
 
@@ -175,6 +175,111 @@ authRouter.post(
     }
     await logActivity(db, null, row.id, 'user.password_emailed', { email: row.email });
     res.json(reply);
+  }),
+);
+
+// ---- Forgot password ------------------------------------------------------------
+// The person types their company email and gets a one-time link (an hour) to choose a new password. The answer
+// is the same whether or not the email has an account, so the form tells a stranger nothing; the link reaches
+// only the mailbox's owner, and the current password keeps working until the link is used. One email per account
+// every few minutes, and a cap per address, so the form cannot be used to flood a mailbox.
+
+const RESET_MINUTES = 60;
+const RESET_COOLDOWN_MINUTES = 5;
+
+/** Where the link points: the configured address, or this site's own (never a host someone else typed). */
+function resetBase(req: { protocol: string; get(name: string): string | undefined }): string {
+  const set = appBase();
+  if (set) return set;
+  const host = String(req.get('host') ?? '').toLowerCase();
+  const name = host.replace(/:\d+$/, '');
+  return name === 'localhost' || name === '127.0.0.1' || name === COMPANY_DOMAIN.slice(1) || name.endsWith(`.${COMPANY_DOMAIN.slice(1)}`) ? `${req.protocol}://${host}` : '';
+}
+
+authRouter.post(
+  '/forgot',
+  route(async (req, res) => {
+    const email = str(req.body?.email, 'Email', 200).toLowerCase();
+    if (!isCompanyEmail(email)) throw new HttpError(400, `Use your ${COMPANY_DOMAIN} company email.`);
+    if (!mailEnabled()) throw new HttpError(503, 'Email is not set up yet. Ask the PMO to reset your password.');
+    const base = resetBase(req);
+    if (!base) throw new HttpError(503, 'Resetting by email is not set up on this server. Ask the PMO to reset your password.');
+
+    const now = Date.now();
+    const key = `reset:${req.ip ?? ''}`;
+    const recent = (asks.get(key) ?? []).filter((t) => now - t < 3_600_000);
+    if (recent.length >= ASKS_PER_HOUR_PER_IP) throw new HttpError(429, 'Too many requests. Try again in an hour.');
+    recent.push(now);
+    asks.set(key, recent);
+
+    const reply = { sent: true };
+    const token = crypto.randomBytes(24).toString('base64url');
+    // Claimed in one statement: only an active account, and not again within the cool-down.
+    const { rows } = await db.query(
+      `UPDATE users SET reset_token_hash = $2, reset_expires_at = DATEADD(MINUTE, $3, SYSDATETIMEOFFSET()), reset_sent_at = SYSDATETIMEOFFSET()
+        OUTPUT INSERTED.id, INSERTED.name, INSERTED.email
+        WHERE lower(email) = $1 AND active = 1
+          AND (reset_sent_at IS NULL OR reset_sent_at < DATEADD(MINUTE, -$4, SYSDATETIMEOFFSET()))`,
+      [email, hashToken(token), RESET_MINUTES, RESET_COOLDOWN_MINUTES],
+    );
+    const row = rows[0];
+    if (!row) {
+      // Same answer, about the same time, as a real send.
+      await dummyHash();
+      res.json(reply);
+      return;
+    }
+    try {
+      const mail = resetEmail({ name: row.name, email: row.email, url: `${base}/#/reset/${token}`, minutes: RESET_MINUTES });
+      await sendMail(row.email, mail.subject, mail.text, mail.html);
+    } catch (e) {
+      await db.query('UPDATE users SET reset_token_hash = NULL, reset_expires_at = NULL, reset_sent_at = NULL WHERE id = $1', [row.id]);
+      console.error(`[mail] could not send the reset email to ${row.email}: ${(e as Error).message}`);
+      throw new HttpError(502, 'The email could not be sent right now. Try again in a few minutes, or ask the PMO to reset your password.');
+    }
+    await logActivity(db, null, row.id, 'user.reset_requested', { email: row.email });
+    res.json(reply);
+  }),
+);
+
+/** The account a reset link belongs to, if the link still works. */
+async function resetAccount(token: string) {
+  const { rows } = await db.query('SELECT * FROM users WHERE reset_token_hash = $1 AND reset_expires_at > SYSDATETIMEOFFSET() AND active = 1', [hashToken(token)]);
+  if (!rows[0]) throw new HttpError(410, 'This link has expired or was already used. Ask for a new one from the sign-in page.');
+  return rows[0];
+}
+
+authRouter.get(
+  '/reset/:token',
+  route(async (req, res) => {
+    const row = await resetAccount(str(req.params.token, 'Link', 200));
+    res.json({ email: row.email, name: row.name, expiresAt: row.reset_expires_at });
+  }),
+);
+
+/** Uses a reset link: the new password (typed twice) replaces the old one, every other session ends, and they are signed in. */
+authRouter.post(
+  '/reset',
+  route(async (req, res) => {
+    const row = await resetAccount(str(req.body?.token, 'Link', 200));
+    const password = str(req.body?.password, 'Password', 200);
+    if (password.length < MIN_PASSWORD) throw new HttpError(400, `Choose a password of at least ${MIN_PASSWORD} characters.`);
+    if (req.body?.confirm !== password) throw new HttpError(400, 'The two passwords do not match.');
+    const { rows } = await db.query(
+      `UPDATE users SET password_hash = $3, must_set_password = 0, temp_password = 0, temp_password_expires_at = NULL,
+              reset_token_hash = NULL, reset_expires_at = NULL, invite_token_hash = NULL, invite_expires_at = NULL,
+              password_set_at = SYSDATETIMEOFFSET(), password_link_by = NULL, last_login_at = SYSDATETIMEOFFSET()
+        OUTPUT INSERTED.*
+        WHERE id = $1 AND reset_token_hash = $2 AND reset_expires_at > SYSDATETIMEOFFSET()`,
+      [row.id, row.reset_token_hash, await hashPassword(password)],
+    );
+    if (!rows[0]) throw new HttpError(410, 'This link was already used. Sign in with your password.');
+    await db.query('DELETE FROM sessions WHERE user_id = $1', [row.id]);
+    failures.delete(`${req.ip}|${String(row.email).toLowerCase()}`);
+    await logActivity(db, null, row.id, 'user.password_reset', { email: row.email });
+    const { token, expires } = await createSession(row.id);
+    res.cookie(SESSION_COOKIE, token, { httpOnly: true, sameSite: 'lax', secure: req.secure, expires });
+    res.json({ user: mapUser(rows[0]) });
   }),
 );
 

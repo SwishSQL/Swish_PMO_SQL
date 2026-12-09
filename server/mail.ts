@@ -286,6 +286,33 @@ export function setupEmail(p: { name: string; email: string; url: string; expire
   return { subject, text, html };
 }
 
+/** The link a person asked for on the sign-in page, to choose a new password. */
+export function resetEmail(p: { name: string; email: string; url: string; minutes: number }): { subject: string; text: string; html: string } {
+  const first = p.name.split(/\s+/)[0] || p.name;
+  const subject = 'Reset your SWiSH PMO password';
+  const lead = 'Someone (we hope you) asked to reset your SWiSH PMO password. Choose a new one with the button below.';
+  const text = [
+    `Hello ${first},`,
+    '',
+    lead,
+    '',
+    `Your sign-in email: ${p.email}`,
+    `Choose a new password: ${p.url}`,
+    '',
+    `The link works once, for ${p.minutes} minutes. Your current password keeps working until you use it.`,
+    'If you did not ask for this, ignore this email: nothing changes.',
+  ].join('\n');
+  const html = emailShell({
+    subject,
+    title: 'Reset your password',
+    preheader: lead,
+    rows: [paragraph(`Hello ${esc(first)},<br>${esc(lead)}`), paragraph(`Your sign-in email: <b dir="ltr">${esc(p.email)}</b>`)],
+    button: { label: 'Choose a new password', url: p.url },
+    footer: `The link works once, for ${p.minutes} minutes. Your current password keeps working until you use it. If you did not ask for this, ignore this email: nothing changes.`,
+  });
+  return { subject, text, html };
+}
+
 /** The admin's test email: proves the mailbox works, in the same look as the real ones. */
 export function testEmail(): { subject: string; text: string; html: string } {
   const subject = 'SWiSH PMO: test email';
