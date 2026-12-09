@@ -119,7 +119,7 @@ type Phase = 'idle' | 'busy' | 'done';
  * Sign in, or, opened from a setup link (#/activate/<token>), set up the
  * account: the email comes from the link and the password is typed twice.
  */
-export function Login({ onSignedIn, invite, onLeaveInvite }: { onSignedIn: () => void; invite?: string; onLeaveInvite?: () => void }) {
+export function Login({ onSignedIn, invite, reset, onLeaveInvite }: { onSignedIn: () => void; invite?: string; reset?: string; onLeaveInvite?: () => void }) {
   const { t, lang } = useT();
   const toast = useToast();
   const reduce = useReducedMotion();
@@ -130,7 +130,8 @@ export function Login({ onSignedIn, invite, onLeaveInvite }: { onSignedIn: () =>
   const [caps, setCaps] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [phase, setPhase] = useState<Phase>('idle');
-  const settingUp = !!invite;
+  // A setup link (new account) or a reset link (forgot password): either way the person chooses a password here.
+  const settingUp = !!invite || !!reset;
   // The link is checked before the form shows: 'checking', the account's name, or the reason it fails.
   const [inviteState, setInviteState] = useState<{ status: 'checking' | 'ok' | 'bad'; name?: string; message?: string }>({ status: 'checking' });
   const [forgot, setForgot] = useState(false);
@@ -164,10 +165,10 @@ export function Login({ onSignedIn, invite, onLeaveInvite }: { onSignedIn: () =>
   }, []);
 
   useEffect(() => {
-    if (!invite) return;
+    if (!invite && !reset) return;
     let live = true;
     api
-      .get<{ email: string; name: string }>(`/api/auth/invite/${encodeURIComponent(invite)}`)
+      .get<{ email: string; name: string }>(invite ? `/api/auth/invite/${encodeURIComponent(invite)}` : `/api/auth/reset/${encodeURIComponent(reset!)}`)
       .then((r) => {
         if (!live) return;
         setEmail(r.email);
@@ -178,7 +179,7 @@ export function Login({ onSignedIn, invite, onLeaveInvite }: { onSignedIn: () =>
     return () => {
       live = false;
     };
-  }, [invite]);
+  }, [invite, reset]);
 
   // Type the name, the company domain completes itself.
   const needsDomain = email.length > 0 && !email.includes('@');
@@ -204,12 +205,12 @@ export function Login({ onSignedIn, invite, onLeaveInvite }: { onSignedIn: () =>
     try {
       if (settingUp) {
         if (confirm !== password) throw new Error(t('passwordsDiffer'));
-        await api.post('/api/auth/activate', { token: invite, password, confirm });
+        await api.post(invite ? '/api/auth/activate' : '/api/auth/reset', { token: invite ?? reset, password, confirm });
       } else {
         await api.post('/api/auth/login', { email: fullEmail, password });
       }
       setPhase('done');
-      if (settingUp) toast(t('welcomeFirst'));
+      if (settingUp) toast(reset ? t('resetSelfDone') : t('welcomeFirst'));
       // Let the check mark land before the app replaces this screen.
       window.setTimeout(onSignedIn, reduce ? 0 : 520);
     } catch (err) {
@@ -221,6 +222,28 @@ export function Login({ onSignedIn, invite, onLeaveInvite }: { onSignedIn: () =>
       }
       setError((err as Error).message);
       shake();
+    }
+  };
+
+  // Forgot the password: a one-time link to choose a new one goes to the address typed above.
+  const emailReset = async () => {
+    if (!email) {
+      setError(t('emailFirstNeedEmail'));
+      shake();
+      return;
+    }
+    setAsking(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await api.post('/api/auth/forgot', { email: fullEmail });
+      if (needsDomain) setEmail(fullEmail);
+      setNotice(t('resetSent'));
+    } catch (err) {
+      setError((err as Error).message);
+      shake();
+    } finally {
+      setAsking(false);
     }
   };
 
@@ -484,14 +507,20 @@ export function Login({ onSignedIn, invite, onLeaveInvite }: { onSignedIn: () =>
               </button>
               <AnimatePresence initial={false}>
                 {forgot && (
-                  <motion.p
+                  <motion.div
                     initial={{ opacity: 0, height: 0 }}
                     animate={{ opacity: 1, height: 'auto' }}
                     exit={{ opacity: 0, height: 0 }}
                     transition={{ duration: 0.25, ease: EASE_OUT }}
                   >
-                    {emailSignIn ? t('forgotHintEmail') : t('forgotHint')}
-                  </motion.p>
+                    <p>{emailSignIn ? t('forgotHintReset') : t('forgotHint')}</p>
+                    {emailSignIn && (
+                      <button type="button" className="btn btn-sm" disabled={asking || phase !== 'idle'} onClick={emailReset}>
+                        <EnvelopeSimple size={15} aria-hidden />
+                        {asking ? t('emailSending') : t('resetEmailMe')}
+                      </button>
+                    )}
+                  </motion.div>
                 )}
               </AnimatePresence>
             </div>

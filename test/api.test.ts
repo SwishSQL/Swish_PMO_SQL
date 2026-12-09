@@ -1005,6 +1005,39 @@ test('first sign-in by email: the password goes to the mailbox, is temporary, an
   ids.newhire = created.body.id;
 });
 
+test('forgot password: a one-time link by email; the old password works until it is used', async () => {
+  const email = 'forgot.test@swishhh.net';
+  assert.equal((await owner('POST', '/api/users', { email, name: 'Fadi Forgot', roleId: 'member' })).status, 201);
+  const old = 'Old-Pass-12345';
+  assert.equal((await client()('POST', '/api/auth/activate', { token: tokenOf(email), password: old, confirm: old })).status, 200);
+  const anon = client();
+  const resetMail = () => mails.filter((x) => x.to.includes(email) && /#\/reset\//.test(x.raw.replace(/=\r?\n/g, '')));
+  const before = mails.length;
+
+  assert.equal((await anon('POST', '/api/auth/forgot', { email: 'someone@gmail.com' })).status, 400, 'company email only');
+  assert.deepEqual((await anon('POST', '/api/auth/forgot', { email: 'nobody.here@swishhh.net' })).body, { sent: true }, 'same answer for no account');
+  assert.equal(mails.length, before, 'and no email');
+
+  assert.deepEqual((await anon('POST', '/api/auth/forgot', { email: email.toUpperCase() })).body, { sent: true });
+  assert.equal(resetMail().length, 1, 'the link goes to the mailbox');
+  const raw = resetMail().at(-1)!.raw.replace(/=\r?\n/g, '');
+  const token = /#\/reset\/([A-Za-z0-9_-]+)/.exec(raw)![1];
+  assert.equal((await loginRaw(email, old)).status, 200, 'the old password still works');
+  await anon('POST', '/api/auth/forgot', { email });
+  assert.equal(resetMail().length, 1, 'one email per few minutes');
+
+  assert.equal((await anon('GET', `/api/auth/reset/${token}`)).body.email, email);
+  assert.equal((await anon('POST', '/api/auth/reset', { token, password: 'New-Pass-12345', confirm: 'Other-12345' })).status, 400);
+  assert.equal((await anon('POST', '/api/auth/reset', { token, password: 'short', confirm: 'short' })).status, 400);
+  const done = await anon('POST', '/api/auth/reset', { token, password: 'New-Pass-12345', confirm: 'New-Pass-12345' });
+  assert.equal(done.status, 200, JSON.stringify(done.body));
+  assert.equal((await anon('GET', '/api/meta')).status, 200, 'signed in');
+  assert.equal((await loginRaw(email, old)).status, 401, 'the old password stops');
+  assert.equal((await loginRaw(email, 'New-Pass-12345')).status, 200);
+  assert.equal((await client()('POST', '/api/auth/reset', { token, password: 'Again-12345', confirm: 'Again-12345' })).status, 410, 'the link works once');
+  assert.equal((await client()('GET', '/api/auth/reset/not-a-real-token')).status, 410);
+});
+
 test('first sign-in by email: if the mail cannot be sent nothing is lost, and the admin can still use a link', async () => {
   const email = 'stuck.test@swishhh.net';
   const created = await owner('POST', '/api/users', { email, name: 'Sami Stuck', roleId: 'member' });
