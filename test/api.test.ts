@@ -2427,6 +2427,11 @@ test('work across departments: asked of the other department, decided by its hea
   const ms = (n: string) => mk.body.tasks.find((t: any) => t.name === n).id;
   // Directly: refused. Asked: waits for the head of that department.
   assert.equal((await pm('PATCH', `/api/tasks/${ms('Ask person')}`, { assigneeId: other.body.id })).status, 400);
+  // Someone who joined with no department yet: there is no head to ask, so the project manager gives it directly.
+  const newcomer = await owner('POST', '/api/users', { email: `nodept.${Date.now()}@swishhh.net`, name: 'New Joiner', roleId: 'member', sendEmail: false });
+  assert.equal(newcomer.status, 201, JSON.stringify(newcomer.body));
+  assert.equal((await pm('PATCH', `/api/tasks/${ms('Ask new')}`, { assigneeId: newcomer.body.id })).status, 200, 'no department: given directly');
+  assert.equal((await pm('PATCH', `/api/tasks/${ms('Ask new')}`, { assigneeId: null })).status, 200);
   const ask = await pm('POST', `/api/tasks/${ms('Ask person')}/owner-request`, { userId: other.body.id });
   assert.equal(ask.status, 201, JSON.stringify(ask.body));
   assert.equal(ask.body.kind, 'person');
