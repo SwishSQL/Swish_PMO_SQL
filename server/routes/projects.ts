@@ -97,10 +97,11 @@ async function assertChildrenFit(taskId: number, kind: string): Promise<void> {
 }
 
 /** Anyone but the PMO gives work only to people of the project's own department. */
+/** The PMO gives work to anyone; a project manager to their project's department, or someone with no department yet. */
 async function assertAssignable(req: Request, projectId: number, assigneeId: number | null): Promise<void> {
   if (!assigneeId || can(req, 'projects.edit_all')) return;
   const { rows } = await db.query(
-    `SELECT 1 FROM projects p JOIN users u ON u.id = $2 WHERE p.id = $1 AND u.department_id = p.department_id`,
+    `SELECT 1 FROM projects p JOIN users u ON u.id = $2 WHERE p.id = $1 AND (u.department_id = p.department_id OR u.department_id IS NULL)`,
     [projectId, assigneeId],
   );
   if (!rows.length) throw new HttpError(400, 'Someone of another department: ask their department head (Owner, Other departments).');

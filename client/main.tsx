@@ -75,6 +75,26 @@ function App() {
     }
   }, []);
 
+  // People, departments and roles change while a page stays open (someone joins today): coming back to the tab
+  // (or every few minutes while it is in front) reads them again, quietly. A failed read changes nothing.
+  useEffect(() => {
+    if (state !== 'in') return;
+    let last = Date.now();
+    const fresh = () => {
+      if (document.visibilityState !== 'visible' || Date.now() - last < 60_000) return;
+      last = Date.now();
+      api.get<Meta>('/api/meta').then(setMeta).catch(() => undefined);
+    };
+    const timer = window.setInterval(fresh, 5 * 60_000);
+    window.addEventListener('focus', fresh);
+    document.addEventListener('visibilitychange', fresh);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', fresh);
+      document.removeEventListener('visibilitychange', fresh);
+    };
+  }, [state]);
+
   useEffect(() => {
     reloadMeta();
     // Whatever was cached belongs to the person who just left.

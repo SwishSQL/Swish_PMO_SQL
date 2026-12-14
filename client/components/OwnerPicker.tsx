@@ -49,6 +49,8 @@ export function OwnerPicker({
         .filter((d) => d.id !== departmentId)
         .map((d) => ({ d, people: active.filter((u) => u.departmentId === d.id) }))
         .sort((a, b) => deptName(a.d.id).localeCompare(deptName(b.d.id)));
+  // Someone with no department yet (just joined): never hidden, and given directly, as there is no head to ask.
+  const noDept = pmo ? [] : active.filter((u) => !u.departmentId || !meta.departments.some((d) => d.id === u.departmentId)).filter((u) => !ownDept.includes(u));
 
   const ask = async (body: Record<string, unknown>) => {
     setBusy(true);
@@ -104,6 +106,15 @@ export function OwnerPicker({
             ))}
           </optgroup>
         ))}
+        {noDept.length > 0 && (
+          <optgroup label={t('op_noDept')}>
+            {noDept.map((u) => (
+              <option key={u.id} value={`u:${u.id}`}>
+                {u.name}
+              </option>
+            ))}
+          </optgroup>
+        )}
         <optgroup label={t('op_notInSystem')}>
           <option value="new:0">{t('op_someoneNew')}</option>
         </optgroup>
