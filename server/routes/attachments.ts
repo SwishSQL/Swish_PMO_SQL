@@ -40,7 +40,31 @@ attachmentsRouter.get(
   }),
 );
 
-/** Attach a file ({ name, data: base64 }): the task's owners, the project owner, the department head and the PMO. */
+/**
+ * Every file attached to any milestone or task of the project, with the milestone's name: for the project's Updates
+ * page. Who sees the whole plan gets all of them; anyone else only the files of the tasks given to them.
+ */
+attachmentsRouter.get(
+  '/projects/:projectId/attachments',
+  route(async (req, res) => {
+    const projectId = idParam(req.params.projectId);
+    if (!(await canViewProject(req, projectId))) throw new HttpError(404, 'Project not found.');
+    const whole = await seesWholePlan(req, projectId);
+    const { rows } = await db.query(
+      `SELECT a.id, a.task_id, a.name, a.size, a.uploaded_by, a.created_at, u.name AS uploader, t.name AS task_name, t.kind AS task_kind
+         FROM task_attachments a
+         JOIN tasks t ON t.id = a.task_id
+         LEFT JOIN users u ON u.id = a.uploaded_by
+        WHERE t.project_id = $1
+          AND ($2 = 1 OR t.assignee_id = $3 OR EXISTS (SELECT 1 FROM task_coowners c WHERE c.task_id = t.id AND c.user_id = $3))
+        ORDER BY a.created_at DESC, a.id DESC`,
+      [projectId, whole ? 1 : 0, req.user!.id],
+    );
+    res.json(rows.map((r) => ({ ...mapAttachment(r), taskName: r.task_name, taskKind: r.task_kind })));
+  }),
+);
+
+/** Attach a file ({ name, data: base64 }):the task's owners, the project owner, the department head and the PMO. */
 attachmentsRouter.post(
   '/tasks/:taskId/attachments',
   route(async (req, res) => {

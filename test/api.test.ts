@@ -347,7 +347,13 @@ test('milestone attachments: any file, by its owners and the manager, downloaded
   const list = (await member('GET', `/api/tasks/${ids.golive}/attachments`)).body;
   assert.deepEqual(list.map((a: any) => a.name).sort(), ['run.exe', 'site photo.heic']);
   assert.equal((await outsider('GET', `/api/tasks/${ids.golive}/attachments`)).status, 404);
-  const file = await member('GET', `/api/attachments/${mine.body.id}`);
+  // The whole project's files in one list, with the milestone each belongs to.
+  const all = (await pm('GET', `/api/projects/${ids.project}/attachments`)).body;
+  assert.deepEqual(all.map((a: any) => a.name).sort(), ['run.exe', 'site photo.heic']);
+  assert.ok(all.every((a: any) => typeof a.taskName === 'string' && a.taskName.length > 0), 'each file names its milestone');
+  assert.equal((await member('GET', `/api/projects/${ids.project}/attachments`)).body.length, 2, 'the owner of the task sees both files on it');
+  assert.equal((await outsider('GET', `/api/projects/${ids.project}/attachments`)).status, 404);
+  const file =await member('GET', `/api/attachments/${mine.body.id}`);
   assert.equal(file.status, 200);
   assert.equal(file.body, 'any bytes');
   assert.equal((await outsider('GET', `/api/attachments/${mine.body.id}`)).status, 404);

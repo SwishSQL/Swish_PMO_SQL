@@ -28,6 +28,7 @@ import { deptName, fmtDate, fmtDateTime, fmtNumber, projectName } from '../lib/f
 import { motion } from 'motion/react';
 import { SPRING, stagger } from '../lib/motion';
 import { Gantt } from '../components/Gantt';
+import { ProjectFiles } from '../components/ProjectFiles';
 import type { PlanState } from '../components/Gantt';
 import { TaskPanel } from '../components/TaskPanel';
 import { ConfirmDone } from '../components/ConfirmDone';
@@ -167,7 +168,7 @@ export function ProjectPage({ id, tab }: { id: number; tab: string }) {
   canOpenRef.current = (x: Task) => canGovern || !can('projects.edit_own') || isMine(x, me) || Boolean(x.systemKey);
   // Closing is decided by a PMO admin: others ask. Same rule as the server.
   const canClose = can('projects.approve_close');
-  const canWriteUpdate = canGovern && (can('updates.write') || can('projects.edit_all'));
+  const canWriteUpdate = canGovern && (can('updates.write') || can('projects.edit_all'));
   // Milestones and tasks waiting for approved dates (the closure documents milestone follows the plan's end).
   const datesToApprove = tasks.filter((x) => x.kind !== 'summary' && !x.systemKey && !x.baselineEnd && x.status !== 'cancelled').length;
   const approveDates = async () => {
@@ -567,7 +568,12 @@ export function ProjectPage({ id, tab }: { id: number; tab: string }) {
           </>
         ))}
 
-      {currentTab === 'updates' && <UpdatesTab updates={data.updates} canEdit={canWriteUpdate} onWrite={() => setWriting(true)} thisWeek={thisWeek} />}
+      {currentTab === 'updates' && (
+        <>
+          <UpdatesTab updates={data.updates} canEdit={canWriteUpdate} onWrite={() => setWriting(true)} thisWeek={thisWeek} />
+          <ProjectFiles projectId={data.project.id} />
+        </>
+      )}
       {currentTab === 'risks' && <RisksTab projectId={id} risks={data.risks} canEdit={canEdit} onChange={reload} />}
       {currentTab === 'changes' && <ChangesTab detail={data} canAsk={canEdit} canKeep={canGovern} onApplied={reload} />}
       {currentTab === 'team' && <TeamTab detail={data} canEdit={canGovern} onSaved={setData} />}

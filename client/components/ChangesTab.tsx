@@ -66,7 +66,10 @@ export function ChangesTab({ detail, canAsk, canKeep, onApplied }: { detail: Pro
                     <td className="code">{c.code}</td>
                     <td className="num">{fmtDate(c.requestedAt.slice(0, 10), lang, true)}</td>
                     <td>{c.requestedByName}</td>
-                    <td className="cr-text" dir="auto">{c.description}</td>
+                    <td className="cr-text" dir="auto">
+                      {c.description}
+                      <AffectedMilestones c={c} detail={detail} />
+                    </td>
                     <td className="cr-text" dir="auto">{c.reason}</td>
                     <td>
                       <StatusChip c={c} />
@@ -114,6 +117,31 @@ export function ChangesTab({ detail, canAsk, canKeep, onApplied }: { detail: Pro
         />
       )}
     </>
+  );
+}
+
+/** The milestones a request touches, by name, under its description in the change log (cancelled, moved or new). */
+function AffectedMilestones({ c, detail }: { c: ChangeRequest; detail: ProjectDetail }) {
+  const { t, lang } = useT();
+  const name = (id: number) => detail.tasks.find((x) => x.id === id)?.name ?? c.before.milestones?.find((m) => m.taskId === id)?.name ?? `#${id}`;
+  const lines: { key: string; text: string }[] = [];
+  for (const m of c.changes.milestones ?? []) {
+    const was = c.before.milestones?.find((x) => x.taskId === m.taskId)?.date;
+    lines.push({
+      key: `m${m.taskId}`,
+      text: m.action === 'cancel' ? `${name(m.taskId)}: ${t('cr_cancelsMilestone')}` : `${name(m.taskId)}: ${was ? `${fmtDate(was, lang, true)} → ` : ''}${m.to ? fmtDate(m.to, lang, true) : ''}`,
+    });
+  }
+  (c.changes.newMilestones ?? []).forEach((m, i) => lines.push({ key: `n${i}`, text: `${t('cr_newMilestone')}: ${m.name} (${fmtDate(m.date, lang, true)})` }));
+  if (lines.length === 0) return null;
+  return (
+    <ul className="muted" style={{ margin: '6px 0 0', paddingInlineStart: 16, fontSize: 12.5 }}>
+      {lines.map((l) => (
+        <li key={l.key} dir="auto">
+          {l.text}
+        </li>
+      ))}
+    </ul>
   );
 }
 
