@@ -187,9 +187,16 @@ function NewChangeDialog({ detail, onClose, onCreated }: { detail: ProjectDetail
   // The button stays grey until the two required boxes have text (and any date typed is a real one): say which is missing.
   const bad = (d: string) => d !== '' && (!/^\d{4}-\d{2}-\d{2}$/.test(d) || d < '2000-01-01' || d > '2100-12-31');
   const dates = [startDate, endDate, actionsDate, ...moves.map((m) => m.to), ...added.map((m) => m.date)];
+  // At least one real change: a milestone to cancel or move, a new milestone, or a new date, budget, scope or objective.
+  const proposes =
+    Boolean(startDate || endDate || budget.trim() || scope.trim() || objective.trim()) ||
+    moves.some((m) => m.taskId && (m.action === 'cancel' || m.to)) ||
+    added.some((m) => m.name.trim() && m.date);
   const missing = [description.trim().length < 3 && t('cr_description'), reason.trim().length < 3 && t('cr_reason'), dates.some(bad) && t('cr_badDate')].filter(Boolean) as string[];
 
   const submit = async () => {
+    // Without a milestone or a new value the change log cannot say what the request is about: ask before sending (a process change is still allowed).
+    if (!proposes && !window.confirm(t('cr_noChangeConfirm'))) return;
     setBusy(true);
     setErr(null);
     const changes: ProposedChanges & Record<string, unknown> = {};
