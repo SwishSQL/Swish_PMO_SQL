@@ -168,7 +168,7 @@ export function ProjectPage({ id, tab }: { id: number; tab: string }) {
   canOpenRef.current = (x: Task) => canGovern || !can('projects.edit_own') || isMine(x, me) || Boolean(x.systemKey);
   // Closing is decided by a PMO admin: others ask. Same rule as the server.
   const canClose = can('projects.approve_close');
-  const canWriteUpdate = canGovern && (can('updates.write') || can('projects.edit_all'));
+  const canWriteUpdate = canGovern && (can('updates.write') || can('projects.edit_all'));
   // Milestones and tasks waiting for approved dates (the closure documents milestone follows the plan's end).
   const datesToApprove = tasks.filter((x) => x.kind !== 'summary' && !x.systemKey && !x.baselineEnd && x.status !== 'cancelled').length;
   const approveDates = async () => {
