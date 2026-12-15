@@ -1582,6 +1582,18 @@ test('the transformation plan: capabilities, dimensions and plan projects, with 
   assert.equal(saved.body.saved, 1);
   assert.equal((await owner('POST', '/api/transformation/links', { links: [{ projectId: ids.project, initiativeId: 99999 }] })).status, 400);
 
+  // A head of a department links the projects of their own department, and only those.
+  const mineLinks = (await head('GET', '/api/transformation/links')).body;
+  assert.ok(mineLinks.length > 0 && mineLinks.every((l: any) => l.departmentId === ids.deptA), 'the head lists only their own department');
+  const elsewhere = await owner('POST', '/api/projects', { name: 'Elsewhere ' + Math.random().toString(36).slice(2, 6), departmentId: ids.deptB, startDate: sun, endDate: addDays(sun, 30) });
+  assert.equal(elsewhere.status, 201, JSON.stringify(elsewhere.body));
+  const foreign = await head('POST', '/api/transformation/links', { links: [{ projectId: elsewhere.body.project?.id ?? elsewhere.body.id, initiativeId: demand.id }] });
+  assert.equal(foreign.status, 403, 'not a project of their department');
+  const unlinkOwn = await head('POST', '/api/transformation/links', { links: [{ projectId: ids.project, initiativeId: null }] });
+  assert.equal(unlinkOwn.status, 200, JSON.stringify(unlinkOwn.body));
+  assert.equal(unlinkOwn.body.saved, 1, 'their own project is unlinked');
+  assert.equal((await head('POST', '/api/transformation/links', { links: [{ projectId: ids.project, initiativeId: demand.id }] })).body.saved, 1, 'and linked again');
+
   // The plan shows it under its plan project, to those who can see the project, and the project knows its link.
   const find = (p: any[]) => p.flatMap((c: any) => c.dimensions).flatMap((d: any) => d.initiatives).find((i: any) => i.id === demand.id);
   assert.deepEqual(find((await owner('GET', '/api/transformation')).body).projectIds, [ids.project]);

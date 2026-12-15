@@ -154,7 +154,9 @@ export function Portfolio({ path = [] }: { path?: string[] }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [data, plan, path.join('/'), activeCategory, sets],
   );
-  const unlinked = (data ?? []).filter((p) => !p.initiativeId && !p.dimensionId);
+  // The PMO links any project to the plan; a head of a department links the projects of their own department.
+  const canLink = can('projects.edit_all') || headOf.size > 0;
+  const unlinked = (data ?? []).filter((p) => !p.initiativeId && !p.dimensionId && (can('projects.edit_all') || headOf.has(p.departmentId)));
   const today = meta.today;
   // The route map's window: two months back, four ahead.
   const window: Quarter = { id: 0, code: '', year: 0, q: 0, startsOn: `${addDays(today, -60).slice(0, 8)}01`, endsOn: addDays(`${addDays(today, 125).slice(0, 8)}01`, -1) };
@@ -427,8 +429,8 @@ export function Portfolio({ path = [] }: { path?: string[] }) {
         </div>
       )}
 
-      {/* Only the PMO links projects to the plan, so only the PMO is told which are not linked. */}
-      {showPlan && atRoot && unlinked.length > 0 && can('projects.edit_all') && (
+      {/* The PMO and the heads of departments link projects to the plan, so only they are told which are not linked. */}
+      {showPlan && atRoot && unlinked.length > 0 && canLink && (
         <div className="plan-unlinked enter" style={stagger(2)} role="note">
           <span>{t('planUnlinkedNote', { n: unlinked.length })}</span>
           <button
@@ -441,14 +443,14 @@ export function Portfolio({ path = [] }: { path?: string[] }) {
           >
             {t('planShowUnlinked')}
           </button>
-          {can('projects.edit_all') && (
+          {canLink && (
             <button className="btn btn-sm btn-primary" onClick={() => setLinking(true)}>
               <LinkSimple size={15} aria-hidden /> {t('planLinkProjects')}
             </button>
           )}
         </div>
       )}
-      {showPlan && atRoot && unlinked.length === 0 && can('projects.edit_all') && (
+      {showPlan && atRoot && unlinked.length === 0 && canLink && (
         <div style={{ textAlign: 'end', marginBottom: 8 }}>
           <button className="btn btn-ghost btn-sm" onClick={() => setLinking(true)}>
             <LinkSimple size={15} aria-hidden /> {t('planLinkProjects')}

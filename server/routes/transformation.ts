@@ -14,6 +14,17 @@ const pmoOnly = (req: Parameters<typeof can>[0]) => {
   if (!can(req, 'projects.edit_all')) throw new HttpError(403, 'Only the PMO keeps the transformation plan and its links.');
 };
 
+/**
+ * Who sets where projects sit in the plan: the PMO (any project: null) and the heads of departments (only the projects of the
+ * departments they head: those ids).
+ */
+async function linkScope(req: Parameters<typeof can>[0]): Promise<number[] | null> {
+  if (can(req, 'projects.edit_all')) return null;
+  const { rows } = await db.query('SELECT id FROM departments WHERE head_user_id = $1', [req.user!.id]);
+  if (!rows.length) throw new HttpError(403, 'Only the PMO and the heads of departments link projects to the plan.');
+  return rows.map((r) => r.id as number);
+}
+
 /** The plan, with the projects this person can see under each plan project. */
 transformationRouter.get(
   '/transformation',
@@ -190,12 +201,13 @@ transformationRouter.put(
   }),
 );
 
-/** Every project with its link and the suggested one, for the PMO to review. */
+/** Every project with its link, for the PMO to review; a head of a department gets the projects of their department. */
 transformationRouter.get(
   '/transformation/links',
   route(async (req, res) => {
-    pmoOnly(req);
-    res.json(await planLinks());
+    const scope = await linkScope(req);
+    const all = await planLinks();
+    res.json(scope ? all.filter((p) => scope.includes(p.departmentId)) : all);
   }),
 );
 
@@ -206,7 +218,7 @@ transformationRouter.get(
 transformationRouter.post(
   '/transformation/links',
   route(async (req, res) => {
-    pmoOnly(req);
+    const scope = await linkScope(req);
     const links: unknown = req.body?.links;
     if (!Array.isArray(links) || links.length > 2000) throw new HttpError(400, 'Send the links to save.');
     let saved = 0;
@@ -227,7 +239,8 @@ transformationRouter.post(
           if (!rows[0]) throw new HttpError(400, 'A program in the links does not exist.');
         }
         // Compared here, not in SQL: a NULL parameter inside ISNULL() takes the parameter's type, not INT.
-        const { rows: cur } = await q.query('SELECT initiative_id, dimension_id FROM projects WHERE id = $1', [projectId]);
+        const { rows: cur } = await q.query('SELECT initiative_id, dimension_id, department_id FROM projects WHERE id = $1', [projectId]);
+        if (cur[0] && scope && !scope.includes(cur[0].department_id)) throw new HttpError(403, 'You link only the projects of the department you head.');
         if (!cur[0] || ((cur[0].initiative_id ?? null) === initiativeId && (cur[0].dimension_id ?? null) === dimensionId)) continue;
         const { rowCount } = await q.query('UPDATE projects SET initiative_id = $2, dimension_id = $3 WHERE id = $1', [projectId, initiativeId, dimensionId]);
         if (rowCount > 0) {
