@@ -482,6 +482,10 @@ GO
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'change_requests_seq_idx' AND object_id = OBJECT_ID(N'dbo.change_requests'))
 CREATE UNIQUE INDEX change_requests_seq_idx ON dbo.change_requests(project_id, seq);
 GO
+
+-- The milestone a change request is about (shown in its own column of the change log).
+IF COL_LENGTH(N'dbo.change_requests', N'milestone_id') IS NULL ALTER TABLE dbo.change_requests ADD milestone_id INT NULL CONSTRAINT fk_change_requests_milestone FOREIGN KEY REFERENCES dbo.tasks(id);
+GO
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'change_requests_status_idx' AND object_id = OBJECT_ID(N'dbo.change_requests'))
 CREATE INDEX change_requests_status_idx ON dbo.change_requests(status, stage);
 GO
@@ -829,6 +833,7 @@ BEGIN
   DELETE FROM dbo.owner_requests WHERE task_id IN (SELECT id FROM @ids);
   DELETE FROM dbo.task_attachments WHERE task_id IN (SELECT id FROM @ids);
   UPDATE dbo.ai_pm_log SET task_id = NULL WHERE task_id IN (SELECT id FROM @ids);
+  UPDATE dbo.change_requests SET milestone_id = NULL WHERE milestone_id IN (SELECT id FROM @ids);
   DELETE FROM dbo.tasks WHERE id IN (SELECT id FROM @ids);
 END;
 GO

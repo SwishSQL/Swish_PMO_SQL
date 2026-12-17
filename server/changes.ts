@@ -31,6 +31,8 @@ export function mapChange(r: any): ChangeRequest {
     actions: r.actions ?? '',
     actionsDate: r.actions_date ?? null,
     changes,
+    milestoneId: r.milestone_id ?? null,
+    milestoneName: r.milestone_name ?? null,
     before: snapshot,
     status: r.status,
     stage: r.stage,
@@ -50,8 +52,9 @@ export function mapChange(r: any): ChangeRequest {
   };
 }
 
-export const CHANGE_SELECT = `SELECT c.*, rq.name AS requested_by_name, hb.name AS head_by_name, dc.name AS decided_by_name
+export const CHANGE_SELECT = `SELECT c.*, rq.name AS requested_by_name, hb.name AS head_by_name, dc.name AS decided_by_name, mt.name AS milestone_name
   FROM change_requests c
+  LEFT JOIN tasks mt ON mt.id = c.milestone_id
   LEFT JOIN users rq ON rq.id = c.requested_by
   LEFT JOIN users hb ON hb.id = c.head_by
   LEFT JOIN users dc ON dc.id = c.decided_by`;

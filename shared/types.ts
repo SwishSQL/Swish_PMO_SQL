@@ -213,6 +213,9 @@ export interface ChangeRequest {
   actions: string;
   actionsDate: string | null;
   changes: ProposedChanges;
+  /** The milestone the request is about (its own column in the change log). */
+  milestoneId: number | null;
+  milestoneName: string | null;
   /** The values the change replaces, as they were when it was asked for. */
   before: { startDate?: string; endDate?: string; budget?: number | null; scope?: string | null; objective?: string | null; milestones?: { taskId: number; name: string; date: string }[] };
   status: ChangeStatus;

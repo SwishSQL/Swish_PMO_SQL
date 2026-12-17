@@ -27,6 +27,16 @@ changesRouter.get(
   }),
 );
 
+/** The milestone a request names: one of the project's own milestones, or none (null). */
+async function milestoneOf(projectId: number, raw: unknown): Promise<number | null> {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const id = Number(raw);
+  if (!Number.isInteger(id)) throw new HttpError(400, 'Choose one of the milestones of this project.');
+  const { rows } = await db.query(`SELECT 1 FROM tasks WHERE id = $1 AND project_id = $2 AND kind = 'milestone'`, [id, projectId]);
+  if (!rows[0]) throw new HttpError(400, 'Choose one of the milestones of this project.');
+  return id;
+}
+
 /** A new change request (the form). Anyone on the project team may ask. */
 changesRouter.post(
   '/projects/:id/changes',
@@ -42,10 +52,17 @@ changesRouter.post(
     const actions = (optStr(b.actions, 'Actions to implement the change', 4000) ?? '').trim();
     const actionsDate = optDate(b.actionsDate, 'Date of the actions');
     const { changes, snapshot, areas } = await cleanChanges(db, projectId, b.changes ?? {});
+    // The milestone the request is about: the one chosen on the form, else the first one the request itself cancels or moves.
+    const chosen = await milestoneOf(projectId, b.milestoneId);
+    const milestoneId = chosen ?? changes.milestones?.[0]?.taskId ?? null;
     // The areas ticked on the form, and those the proposed values touch.
     const ticked = Array.isArray(b.areas) ? AREAS.filter((a) => b.areas.includes(a)) : [];
     const allAreas = AREAS.filter((a) => ticked.includes(a) || areas.includes(a));
     if (!allAreas.length) throw new HttpError(400, 'Say what the change touches: scope, cost or schedule.');
+    // A change to scope or schedule that gives no new value must say which milestone it is about.
+    if (!milestoneId && !Object.keys(changes).length && (allAreas.includes('scope') || allAreas.includes('schedule'))) {
+      throw new HttpError(400, 'Choose the milestone this request is about.');
+    }
 
     // The head of the department approves first, unless they asked themselves or the department has none.
     const head = await headOf(db, projectId);
@@ -53,10 +70,10 @@ changesRouter.post(
     const created = await db.tx(async (q) => {
       const seq = await nextSeq(q, projectId);
       const { rows } = await q.query(
-        `INSERT INTO change_requests (project_id, seq, requested_by, areas, description, reason, actions, actions_date, changes, snapshot, stage, head_skipped)
+        `INSERT INTO change_requests (project_id, seq, requested_by, areas, description, reason, actions, actions_date, changes, snapshot, stage, head_skipped, milestone_id)
          OUTPUT INSERTED.id
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-        [projectId, seq, req.user!.id, JSON.stringify(allAreas), description, reason, actions, actionsDate, JSON.stringify(changes), JSON.stringify(snapshot), skipped ? 'pmo' : 'head', skipped],
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+        [projectId, seq, req.user!.id, JSON.stringify(allAreas), description, reason, actions, actionsDate, JSON.stringify(changes), JSON.stringify(snapshot), skipped ? 'pmo' : 'head', skipped, milestoneId],
       );
       await logActivity(q, projectId, req.user!.id, 'change.requested', { code: `CR-${String(seq).padStart(3, '0')}`, description, areas: allAreas });
       return rows[0].id as number;
@@ -182,6 +199,7 @@ changesRouter.patch(
     if ('progress' in b) set('progress', (optStr(b.progress, 'Progress', 4000) ?? '').trim());
     if ('notes' in b) set('notes', (optStr(b.notes, 'Notes', 4000) ?? '').trim());
     if ('completionDate' in b) set('completion_date', optDate(b.completionDate, 'Completion date'));
+    if ('milestoneId' in b) set('milestone_id', await milestoneOf(cr.projectId, b.milestoneId));
     if (!sets.length) throw new HttpError(400, 'Nothing to change.');
     await db.query(`UPDATE change_requests SET ${sets.join(', ')} WHERE id = $1`, vals);
     await logActivity(db, cr.projectId, req.user!.id, 'change.log_updated', { code: cr.code, fields: Object.keys(b) });

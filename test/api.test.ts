@@ -1555,7 +1555,24 @@ test('change requests: after the baseline, scope, cost and schedule change only 
   assert.equal((await owner('DELETE', `/api/changes/${third.body.id}`)).status, 404);
   // A request must say what it touches.
   assert.equal((await pm('POST', `/api/projects/${pid}/changes`, { description: 'Just talk', reason: 'No reason at all' })).status, 400);
-  assert.equal((await pm('POST', `/api/projects/${pid}/changes`, { description: 'A process change', reason: 'Better control', areas: ['scope'] })).status, 201);
+  // A change to scope or schedule with no new value must name the milestone it is about; a cost-only one need not.
+  assert.equal((await pm('POST', `/api/projects/${pid}/changes`, { description: 'A process change', reason: 'Better control', areas: ['scope'] })).status, 400, 'no milestone named');
+  assert.equal((await pm('POST', `/api/projects/${pid}/changes`, { description: 'A process change', reason: 'Better control', areas: ['scope'], milestoneId: 99999 })).status, 400, 'not a milestone of this project');
+  const named = await pm('POST', `/api/projects/${pid}/changes`, { description: 'A process change', reason: 'Better control', areas: ['scope'], milestoneId: gate1.id });
+  assert.equal(named.status, 201, JSON.stringify(named.body));
+  assert.equal(named.body.milestoneId, gate1.id);
+  assert.equal(named.body.milestoneName, gate1.name, 'the log shows the milestone by name');
+  assert.equal((await pm('POST', `/api/projects/${pid}/changes`, { description: 'Spend less', reason: 'Savings', areas: ['cost'] })).status, 201, 'cost only: no milestone needed');
+  // A request that moves a milestone is about that milestone without being told.
+  const movedGate = await pm('POST', `/api/projects/${pid}/changes`, { description: 'Move the gate', reason: 'Late supplier', changes: { milestones: [{ taskId: gate1.id, action: 'move', to: addDays(sun, 40) }] } });
+  assert.equal(movedGate.status, 201, JSON.stringify(movedGate.body));
+  assert.equal(movedGate.body.milestoneId, gate1.id);
+  // The PMO can name it afterwards on a request that has none, and clear it.
+  const fixed = await pm('PATCH', `/api/changes/${named.body.id}`, { milestoneId: null });
+  assert.equal(fixed.status, 200, JSON.stringify(fixed.body));
+  assert.equal(fixed.body.milestoneId, null);
+  assert.equal((await pm('PATCH', `/api/changes/${named.body.id}`, { milestoneId: gate1.id })).body.milestoneName, gate1.name);
+  assert.equal((await pm('PATCH', `/api/changes/${named.body.id}`, { milestoneId: 99999 })).status, 400);
 });
 
 test('the transformation plan: capabilities, dimensions and plan projects, with the projects linked under them', async () => {

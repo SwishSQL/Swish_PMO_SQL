@@ -51,6 +51,7 @@ export function ChangesTab({ detail, canAsk, canKeep, onApplied }: { detail: Pro
                   <th>ID</th>
                   <th>{t('cr_date')}</th>
                   <th>{t('cr_requestedBy')}</th>
+                  <th>{t('cr_milestone')}</th>
                   <th>{t('cr_description')}</th>
                   <th>{t('cr_reason')}</th>
                   <th>{t('status')}</th>
@@ -66,6 +67,7 @@ export function ChangesTab({ detail, canAsk, canKeep, onApplied }: { detail: Pro
                     <td className="code">{c.code}</td>
                     <td className="num">{fmtDate(c.requestedAt.slice(0, 10), lang, true)}</td>
                     <td>{c.requestedByName}</td>
+                    <td className="cr-text" dir="auto">{c.milestoneName ?? '—'}</td>
                     <td className="cr-text" dir="auto">
                       {c.description}
                       <AffectedMilestones c={c} detail={detail} />
@@ -179,6 +181,7 @@ function NewChangeDialog({ detail, onClose, onCreated }: { detail: ProjectDetail
   const [budget, setBudget] = useState('');
   const [scope, setScope] = useState('');
   const [objective, setObjective] = useState('');
+  const [milestoneId, setMilestoneId] = useState<number | ''>('');
   const [moves, setMoves] = useState<MilestoneRow[]>([]);
   const [added, setAdded] = useState<{ name: string; date: string; parentId: number | '' }[]>([]);
   const [busy, setBusy] = useState(false);
@@ -192,11 +195,13 @@ function NewChangeDialog({ detail, onClose, onCreated }: { detail: ProjectDetail
     Boolean(startDate || endDate || budget.trim() || scope.trim() || objective.trim()) ||
     moves.some((m) => m.taskId && (m.action === 'cancel' || m.to)) ||
     added.some((m) => m.name.trim() && m.date);
-  const missing = [description.trim().length < 3 && t('cr_description'), reason.trim().length < 3 && t('cr_reason'), dates.some(bad) && t('cr_badDate')].filter(Boolean) as string[];
+  // Scope or schedule with no new value needs the milestone it is about (the server asks the same).
+  const needsMilestone = !proposes && !milestoneId && (areas.includes('scope') || areas.includes('schedule'));
+  const missing = [description.trim().length < 3 && t('cr_description'), reason.trim().length < 3 && t('cr_reason'), needsMilestone && t('cr_milestoneField'), dates.some(bad) && t('cr_badDate')].filter(Boolean) as string[];
 
   const submit = async () => {
     // Without a milestone or a new value the change log cannot say what the request is about: ask before sending (a process change is still allowed).
-    if (!proposes && !window.confirm(t('cr_noChangeConfirm'))) return;
+    if (!proposes && !milestoneId && !window.confirm(t('cr_noChangeConfirm'))) return;
     setBusy(true);
     setErr(null);
     const changes: ProposedChanges & Record<string, unknown> = {};
@@ -210,7 +215,7 @@ function NewChangeDialog({ detail, onClose, onCreated }: { detail: ProjectDetail
     const nm = added.filter((m) => m.name.trim() && m.date);
     if (nm.length) changes.newMilestones = nm.map((m) => ({ name: m.name.trim(), date: m.date, parentId: m.parentId ? Number(m.parentId) : null }));
     try {
-      onCreated(await api.post<ChangeRequest>(`/api/projects/${p.id}/changes`, { description, reason, actions, actionsDate: actionsDate || null, areas, changes }));
+      onCreated(await api.post<ChangeRequest>(`/api/projects/${p.id}/changes`, { description, reason, actions, actionsDate: actionsDate || null, areas, changes, milestoneId: milestoneId || null }));
     } catch (e) {
       setErr((e as Error).message);
       setBusy(false);
@@ -244,6 +249,16 @@ function NewChangeDialog({ detail, onClose, onCreated }: { detail: ProjectDetail
       }
     >
       <div className="form-grid">
+        <Field label={t('cr_milestoneField')} hint={t('cr_milestoneHint')} className="span-2">
+          <select className="select" value={milestoneId} onChange={(e) => setMilestoneId(e.target.value ? Number(e.target.value) : '')}>
+            <option value="">{t('cr_noMilestone')}</option>
+            {milestones.map((x) => (
+              <option key={x.id} value={x.id}>
+                {x.name}
+              </option>
+            ))}
+          </select>
+        </Field>
         <Field label={t('cr_requestedBy')}>
           <input className="input" value={meta.me.name} disabled readOnly />
         </Field>
@@ -389,6 +404,8 @@ function ChangeDialog({ change: c, detail, canKeep, onClose, onChanged, onDelete
   const [progress, setProgress] = useState(c.progress);
   const [notes, setNotes] = useState(c.notes);
   const [completion, setCompletion] = useState(c.completionDate ?? '');
+  const [relMilestone, setRelMilestone] = useState<number | ''>(c.milestoneId ?? '');
+  const allMilestones = detail.tasks.filter((x) => x.kind === 'milestone');
   const [busy, setBusy] = useState(false);
   const name = (id: number) => detail.tasks.find((x) => x.id === id)?.name ?? c.before.milestones?.find((m) => m.taskId === id)?.name ?? `#${id}`;
   const d = (v: string | undefined | null) => (v ? fmtDate(v, lang, true) : '-');
@@ -496,6 +513,10 @@ function ChangeDialog({ change: c, detail, canKeep, onClose, onChanged, onDelete
           <div>{c.areas.map((a) => t(`cr_area_${a}` as TKey)).join(' · ')}</div>
         </div>
         <div className="span-2">
+          <div className="muted cr-label">{t('cr_milestoneField')}</div>
+          <div dir="auto">{c.milestoneName ?? '—'}</div>
+        </div>
+        <div className="span-2">
           <div className="muted cr-label">{t('cr_description')}</div>
           <div dir="auto" className="cr-pre">{c.description}</div>
         </div>
@@ -600,15 +621,24 @@ function ChangeDialog({ change: c, detail, canKeep, onClose, onChanged, onDelete
             <Field label={t('cr_completion')}>
               <DateInput className="input" min="2000-01-01" max="2100-12-31" value={completion} onChange={(e) => setCompletion(e.target.value)} />
             </Field>
-            <div />
+            <Field label={t('cr_milestoneField')}>
+              <select className="select" value={relMilestone} onChange={(e) => setRelMilestone(e.target.value ? Number(e.target.value) : '')}>
+                <option value="">{t('cr_noMilestone')}</option>
+                {allMilestones.map((x) => (
+                  <option key={x.id} value={x.id}>
+                    {x.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
             <Field label={t('notes')} className="span-2">
               <MentionTextarea className="textarea" dir="auto" value={notes} onChange={(e) => setNotes(e.target.value)} />
             </Field>
           </div>
           <button
             className="btn btn-sm"
-            disabled={busy || (progress === c.progress && notes === c.notes && completion === (c.completionDate ?? ''))}
-            onClick={() => act(() => api.patch<ChangeRequest>(`/api/changes/${c.id}`, { progress, notes, completionDate: completion || null }))}
+            disabled={busy || (progress === c.progress && notes === c.notes && completion === (c.completionDate ?? '') && relMilestone === (c.milestoneId ?? ''))}
+            onClick={() => act(() => api.patch<ChangeRequest>(`/api/changes/${c.id}`, { progress, notes, completionDate: completion || null, milestoneId: relMilestone || null }))}
           >
             {t('save')}
           </button>
