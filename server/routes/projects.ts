@@ -18,7 +18,7 @@ import { createsCycle } from '../../shared/schedule';
 import { isBaselined, lockedError, pushSuccessors } from '../plan';
 import { addDays, diffDays, todayIso, weekStart } from '../../shared/dates';
 import { PROJECT_PHASES } from '../../shared/phases';
-import { missingForCreation } from '../../shared/stageRequirements';
+import { milestoneDateProblems, missingForCreation } from '../../shared/stageRequirements';
 import { assertNotBlocked, releaseDependents, setDependsOn } from '../projectDeps';
 import { planScope } from '../planScope';
 
@@ -173,6 +173,9 @@ export function assertComplete(b: any): void {
   if (!String(b.sponsor ?? '').trim()) throw new HttpError(400, 'Name the project sponsor.');
   const missing = missingForCreation(b);
   if (missing.length) throw new HttpError(400, `The project is not complete yet. Still missing: ${missing.map((m) => `${m.phase}: ${m.items.join(', ')}`).join('; ')}.`);
+  // A milestone is optional in every stage, but one that is given must sit inside the project's dates.
+  const wrong = milestoneDateProblems(b);
+  if (wrong.length) throw new HttpError(400, `${wrong.map((m) => `${m.phase}: ${m.items.join('; ')}`).join('. ')}.`);
 }
 
 export interface NewProject {

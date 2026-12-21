@@ -5,7 +5,7 @@ import { PRIORITIES } from '../../shared/types';
 import { addDays } from '../../shared/dates';
 import { PROJECT_PHASES } from '../../shared/phases';
 import type { ProjectPhase } from '../../shared/phases';
-import { STAGE_FIELDS, missingForCreation } from '../../shared/stageRequirements';
+import { STAGE_FIELDS, milestoneDateProblems, missingForCreation } from '../../shared/stageRequirements';
 import type { StageFieldKey } from '../../shared/stageRequirements';
 import { api } from '../api';
 import { useApp, useLoad } from '../lib/app';
@@ -128,10 +128,10 @@ export function NewProjectDialog({ onClose, onCreated, preset, program, onReques
     setStage((s) => ({ ...s, ...Object.fromEntries(Object.keys(s).filter((k) => (p as unknown as Record<string, unknown>)[k]).map((k) => [k, (p as unknown as Record<string, string>)[k]])) }));
   };
   const body = { ...form, ...stage, phases: [...PROJECT_PHASES], milestones: milestones.filter((m) => m.name.trim()), ...(picked ? { initiativeId: picked.initiativeId } : {}), ...(program ? { programId: program.id } : {}) };
-  const missing = missingForCreation(body, lang === 'ar' ? 'ar' : 'en');
+  const missing = [...missingForCreation(body, lang === 'ar' ? 'ar' : 'en'), ...milestoneDateProblems(body, lang === 'ar' ? 'ar' : 'en')];
   const basicsOk = (!planOnly || !!picked) && form.name.trim().length > 0 && form.departmentId > 0 && !!form.sponsor.trim() && !!form.startDate && !!form.endDate && form.endDate >= form.startDate;
   const phaseOf = (i: number) => PROJECT_PHASES[i - 1];
-  const slideMissing = (i: number) => (i === 0 ? (basicsOk ? [] : [t('stageBasicsMissing')]) : (missing.find((m) => m.phase === phaseOf(i))?.items ?? []));
+  const slideMissing = (i: number) => (i === 0 ? (basicsOk ? [] : [t('stageBasicsMissing')]) : missing.filter((m) => m.phase === phaseOf(i)).flatMap((m) => m.items));
   const labels = [t('basics'), ...PROJECT_PHASES.map((p) => t(`stage_${STAGE_KEY[p]}` as never))];
   const last = labels.length - 1;
 
@@ -301,7 +301,7 @@ export function NewProjectDialog({ onClose, onCreated, preset, program, onReques
               ))}
               <div className="span-2 field">
                 <span>
-                  {t('stageMilestones')} *
+                  {t('stageMilestones')}
                 </span>
                 {mine.map(({ m, i }) => (
                   <div key={i} style={{ display: 'grid', gridTemplateColumns: '1fr 170px 34px', gap: 8 }}>
