@@ -8,7 +8,7 @@ import { useT } from '../lib/i18n';
 import { deptName } from '../lib/format';
 import { Dialog, Field } from './ui';
 import { PROJECT_PHASES } from '../../shared/phases';
-import { STAGE_FIELDS, missingForCreation } from '../../shared/stageRequirements';
+import { STAGE_FIELDS, milestoneDateProblems, missingForCreation } from '../../shared/stageRequirements';
 import { DateInput } from './DateInput';
 import type { ProjectPreset } from './NewProject';
 import { SponsorSelect } from './SponsorSelect';
@@ -131,7 +131,8 @@ export function AiProjectDialog({ onClose, onCreated, preset }: { onClose: () =>
   const ready = Boolean(draft.name.trim() && draft.departmentId && datesOk && milestonesOk);
   // What a complete project still lacks, by the same rules as the server, so nothing is missed even if the
   // assistant forgets to ask; Create opens only when nothing is.
-  const stageMissing = missingForCreation({ ...draft, milestones: draft.milestones.filter((m) => m.name.trim()) }, lang === 'ar' ? 'ar' : 'en');
+  const named = { ...draft, milestones: draft.milestones.filter((m) => m.name.trim()) };
+  const stageMissing = [...missingForCreation(named, lang === 'ar' ? 'ar' : 'en'), ...milestoneDateProblems(named, lang === 'ar' ? 'ar' : 'en')];
   const stillNeeded = [
     !draft.name.trim() && t('name'),
     !draft.departmentId && t('department'),

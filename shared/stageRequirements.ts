@@ -2,7 +2,8 @@ import { PROJECT_PHASES } from './phases';
 import type { ProjectPhase } from './phases';
 
 // What a new project must state, stage by stage, before it can be created: the same rules for the form, the
-// server and the AI assistant. Every stage also needs at least one milestone (inside the project's dates).
+// server and the AI assistant. A milestone in each stage is optional; one that is given must fall inside the
+// project's dates (see milestoneDateProblems).
 
 export type StageFieldKey =
   | 'objective'
@@ -66,16 +67,37 @@ const filled = (v: unknown, number?: boolean) =>
 
 /** What is still missing, stage by stage, in the language asked for; empty when the project may be created. */
 export function missingForCreation(b: NewProjectInput, lang: 'en' | 'ar' = 'en'): { phase: ProjectPhase; items: string[] }[] {
+  const out: { phase: ProjectPhase; items: string[] }[] = [];
+  for (const phase of PROJECT_PHASES) {
+    const items = STAGE_FIELDS[phase].filter((f) => !filled(b[f.key], f.number)).map((f) => (lang === 'ar' ? f.ar : f.en));
+    if (items.length) out.push({ phase, items });
+  }
+  return out;
+}
+
+/**
+ * Milestones are optional, but one that is named must have a real date inside the project's dates. Says which one
+ * and why, stage by stage; empty when every named milestone is fine.
+ */
+export function milestoneDateProblems(b: NewProjectInput, lang: 'en' | 'ar' = 'en'): { phase: ProjectPhase; items: string[] }[] {
   const start = typeof b.startDate === 'string' ? b.startDate : '';
   const end = typeof b.endDate === 'string' ? b.endDate : '';
   const ms = Array.isArray(b.milestones) ? b.milestones : [];
   const out: { phase: ProjectPhase; items: string[] }[] = [];
   for (const phase of PROJECT_PHASES) {
-    const items = STAGE_FIELDS[phase].filter((f) => !filled(b[f.key], f.number)).map((f) => (lang === 'ar' ? f.ar : f.en));
-    const has = ms.some(
-      (m) => m?.phase === phase && typeof m.name === 'string' && m.name.trim() && typeof m.date === 'string' && (!start || m.date >= start) && (!end || m.date <= end),
-    );
-    if (!has) items.push(lang === 'ar' ? 'مرحلة واحدة على الأقل ضمن تواريخ المشروع' : 'at least one milestone within the project dates');
+    const items: string[] = [];
+    for (const m of ms) {
+      if (m?.phase !== phase || typeof m.name !== 'string' || !m.name.trim()) continue;
+      const name = m.name.trim();
+      const d = typeof m.date === 'string' ? m.date : '';
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) items.push(lang === 'ar' ? `المرحلة "${name}" بدون تاريخ: اختر تاريخًا أو احذفها` : `Milestone "${name}" has no date: set one or remove it`);
+      else if ((start && d < start) || (end && d > end))
+        items.push(
+          lang === 'ar'
+            ? `المرحلة "${name}" تاريخها ${d} خارج تواريخ المشروع (${start} إلى ${end}): غيّر التاريخ أو احذفها`
+            : `Milestone "${name}" is dated ${d}, outside the project dates (${start} to ${end}): change its date or remove it`,
+        );
+    }
     if (items.length) out.push({ phase, items });
   }
   return out;

@@ -199,9 +199,9 @@ after(async () => {
 
 type Call = (method: string, url: string, body?: unknown) => Promise<{ status: number; body: any; headers: Headers }>;
 /**
- * A new project must state every stage and have a milestone in each (shared/stageRequirements). Most tests are
- * about something else: this fills in what they leave out, and a milestone per stage inside their dates, unless
- * the body says complete: false (the test of the rule itself).
+ * A new project must state every stage (shared/stageRequirements); a milestone in each is optional. Most tests are
+ * about something else: this fills in what they leave out, and a milestone per stage inside their dates (unless
+ * the body says noMilestones: true), unless the body says complete: false (the test of the rule itself).
  */
 function completeProject(body: any): any {
   if (!body || typeof body !== 'object' || body.complete === false) {
@@ -209,13 +209,15 @@ function completeProject(body: any): any {
     return body;
   }
   const out = { ...body };
+  const noMilestones = out.noMilestones === true; // the test of "a milestone in a stage is optional"
+  delete out.noMilestones;
   for (const [k, v] of Object.entries({ sponsor: 'Test Sponsor', objective: 'Deliver the agreed change', problemStatement: 'The current way is slow', scope: 'In: the pilot stores', stakeholders: 'Operations, Finance', businessCase: 'Saves time and cost', budget: '0', resources: 'The project team', riskPlan: 'Weekly risk review', deliverables: 'The working solution', successMetric: 'Adoption rate', successTarget: '90% of stores', acceptanceCriteria: 'Signed off by the sponsor' }))
     if (out[k] === undefined || out[k] === '') out[k] = v;
   const ms = Array.isArray(out.milestones) ? [...out.milestones] : [];
   const phases = ['Initiation', 'Planning', 'Execution', 'Monitoring & Control', 'Closure'];
   const start = out.startDate;
   const end = out.endDate;
-  if (start && end) {
+  if (start && end && !noMilestones) {
     const span = Math.max(0, Math.round((Date.parse(end) - Date.parse(start)) / 86_400_000));
     phases.forEach((phase, i) => {
       if (!ms.some((m: any) => m.phase === phase)) ms.push({ name: `${phase} gate`, date: addDays(start, Math.floor((span * (i + 1)) / phases.length)), phase });
@@ -1234,7 +1236,7 @@ test('work given to someone is also emailed: a project owner, a task, and not to
   await waitForMail('member.test@swishhh.net', since, 'Prepare the rollout');
 });
 
-test('a new project states every stage and has a milestone in each, or it is not created; its plan has the five phases', async () => {
+test('a new project states every stage, with milestones optional, or it is not created; its plan has the five phases', async () => {
   const meta = (await owner('GET', '/api/meta')).body;
   const base = { name: 'Phased project', departmentId: meta.departments[0].id, managerId: ids.pm, sponsor: 'Test Owner', startDate: sun, endDate: addDays(sun, 59) };
   const PHASES = ['Initiation', 'Planning', 'Execution', 'Monitoring & Control', 'Closure'];
@@ -1242,12 +1244,23 @@ test('a new project states every stage and has a milestone in each, or it is not
   // Half-stated: refused, saying what each stage still lacks.
   const bare = await owner('POST', '/api/projects', { ...base, complete: false, objective: 'Faster stores' });
   assert.equal(bare.status, 400);
-  assert.match(bare.body.error, /Initiation: Problem statement, High-level scope, Key stakeholders, Business case, at least one milestone/);
-  assert.match(bare.body.error, /Closure: Acceptance and sign-off, at least one milestone/);
-  // A milestone outside the project's dates does not count.
+  assert.match(bare.body.error, /Initiation: Problem statement, High-level scope, Key stakeholders, Business case\./);
+  assert.match(bare.body.error, /Closure: Acceptance and sign-off\./);
+  assert.doesNotMatch(bare.body.error, /milestone/i, 'a missing milestone is not a reason to refuse');
+  // A milestone that is given must sit inside the project's dates: refused, saying which one and why.
   const outside = await owner('POST', '/api/projects', { ...base, milestones: [{ name: 'Too late', date: addDays(sun, 90), phase: 'Closure' }] });
   assert.equal(outside.status, 400);
-  assert.match(outside.body.error, /Closure: at least one milestone/);
+  assert.match(outside.body.error, /Closure: Milestone "Too late" is dated .*, outside the project dates \(.* to .*\)/);
+  const undated = await owner('POST', '/api/projects', { ...base, milestones: [{ name: 'No date yet', date: '', phase: 'Planning' }] });
+  assert.equal(undated.status, 400);
+  assert.match(undated.body.error, /Planning: Milestone "No date yet" has no date/);
+
+  // No milestone at all, in any stage: created, with the five phases empty.
+  const none = await owner('POST', '/api/projects', { ...base, name: 'No milestones', noMilestones: true });
+  assert.equal(none.status, 201, JSON.stringify(none.body));
+  const noneDetail = (await pm('GET', `/api/projects/${none.body.project.id}`)).body;
+  assert.deepEqual(noneDetail.tasks.filter((t: any) => t.kind === 'summary').map((t: any) => t.name), PHASES);
+  assert.equal(noneDetail.tasks.filter((t: any) => t.kind === 'milestone').length, 0);
 
   // Complete: created, with the five phases in order, each one used, each with its milestone.
   const made = await owner('POST', '/api/projects', base);
