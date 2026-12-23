@@ -91,6 +91,38 @@ export interface ProjectDraft {
   milestones: { name: string; date: string; phase?: string }[];
 }
 
+/** The New project form as far as it was filled (server/routes/projectDrafts.ts). Only the name is always there. */
+export interface ProjectDraftData {
+  name: string;
+  nameAr: string;
+  departmentId: number | null;
+  managerId: number | null;
+  sponsor: string;
+  priority: Priority;
+  quarterId: number | null;
+  description: string;
+  startDate: string;
+  endDate: string;
+  /** What each stage must state, by field (shared/stageRequirements.ts). */
+  stage: Record<string, string>;
+  /** phase: empty when it was not chosen yet. */
+  milestones: { name: string; date: string; phase: string }[];
+  /** The plan project it delivers, and the program it is created in, when it was started from one. */
+  initiativeId: number | null;
+  programId: number | null;
+  /** The slide of the form the person was on. */
+  step: number;
+}
+
+/** A draft in "My drafts": the person's own, never anyone else's. */
+export interface SavedProjectDraft {
+  id: number;
+  data: ProjectDraftData;
+  planProject: string | null;
+  program: string | null;
+  updatedAt: string;
+}
+
 /** One turn of the assistant: what it says, what it decided itself, the whole draft, and what is still missing. */
 export interface DraftAnswer {
   reply: string;

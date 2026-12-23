@@ -1244,7 +1244,7 @@ test('a new project states every stage, with milestones optional, or it is not c
   // Half-stated: refused, saying what each stage still lacks.
   const bare = await owner('POST', '/api/projects', { ...base, complete: false, objective: 'Faster stores' });
   assert.equal(bare.status, 400);
-  assert.match(bare.body.error, /Initiation: Problem statement, High-level scope, Key stakeholders, Business case\./);
+  assert.match(bare.body.error, /Initiation: Problem statement, High-level scope, Key stakeholders, Business case;/);
   assert.match(bare.body.error, /Closure: Acceptance and sign-off\./);
   assert.doesNotMatch(bare.body.error, /milestone/i, 'a missing milestone is not a reason to refuse');
   // A milestone that is given must sit inside the project's dates: refused, saying which one and why.
@@ -1768,6 +1768,67 @@ test('a program manager asks for a new project in their program; the PMO approve
   assert.equal(direct.status, 201, JSON.stringify(direct.body));
   assert.equal(direct.body.project.initiativeId, free.id);
   await owner('PUT', '/api/transformation/manager', { kind: 'dimension', id: prog.id, userId: null });
+});
+
+test('a new project is saved as a draft, private to its author, and goes when the project is created', async () => {
+  const list = async (c: Call) => (await c('GET', '/api/project-drafts')).body as any[];
+  const projects = async () => (await owner('GET', '/api/projects')).body.length;
+  const before = await projects();
+
+  // Only a name is needed; what is given must still make sense, and nothing else is kept.
+  assert.equal((await head('POST', '/api/project-drafts', { name: ' ' })).status, 400, 'a name');
+  assert.equal((await head('POST', '/api/project-drafts', { name: 'Bad', startDate: '31/12/2026' })).status, 400, 'a real date');
+  const heard = (await member('GET', '/api/notifications')).body;
+  const saved = await head('POST', '/api/project-drafts', { name: 'Half a project', stage: { objective: 'Ask @Omar Member', nonsense: 'x' }, milestones: [{ name: 'Gate', date: '', phase: 'Planning' }], step: 2, code: 'PRJ-999' });
+  assert.equal(saved.status, 201, JSON.stringify(saved.body));
+  const [mine] = await list(head);
+  assert.equal(mine.id, saved.body.id);
+  assert.deepEqual([mine.data.name, mine.data.step, mine.data.departmentId, mine.data.stage.objective], ['Half a project', 2, null, 'Ask @Omar Member']);
+  assert.deepEqual(mine.data.milestones, [{ name: 'Gate', date: '', phase: 'Planning' }]);
+  assert.ok(!('code' in mine.data) && !('nonsense' in mine.data.stage), 'unknown fields are dropped');
+  assert.equal(await projects(), before, 'a draft is not a project');
+  await new Promise((r) => setTimeout(r, 300));
+  assert.deepEqual((await member('GET', '/api/notifications')).body, heard, 'naming someone in a draft tells nobody');
+
+  // Nobody else sees, changes, deletes or uses it: not the PMO, not even while viewing as its author.
+  assert.deepEqual(await list(owner), []);
+  assert.equal((await owner('PUT', `/api/project-drafts/${mine.id}`, { name: 'Taken' })).status, 404);
+  assert.equal((await owner('DELETE', `/api/project-drafts/${mine.id}`)).status, 404);
+  assert.equal((await owner('POST', '/api/view-as', { userId: ids.head })).status, 200);
+  assert.deepEqual(await list(owner), []);
+  await owner('POST', '/api/view-as/exit');
+  const start = '2026-12-06';
+  const body = { name: 'From a draft', departmentId: ids.deptA, startDate: start, endDate: addDays(start, 40), draftId: mine.id };
+  const first = await owner('POST', '/api/projects', body);
+  assert.equal(first.status, 201, JSON.stringify(first.body));
+  assert.equal((await list(head)).length, 1, "another person's draft is not touched");
+
+  // Saved again, then created: a creation that is refused keeps the draft, one that works takes it along.
+  assert.equal((await head('PUT', `/api/project-drafts/${mine.id}`, { name: 'Most of a project', step: 5 })).status, 200);
+  assert.equal((await list(head))[0].data.name, 'Most of a project');
+  assert.equal((await owner('POST', '/api/project-drafts', { name: 'Owner draft', departmentId: ids.deptA })).status, 201);
+  const [theirs] = await list(owner);
+  assert.equal((await owner('POST', '/api/projects', { ...body, draftId: theirs.id, complete: false })).status, 400);
+  assert.equal((await list(owner)).length, 1, 'kept when the project is refused');
+  const second = await owner('POST', '/api/projects', { ...body, name: 'Created from a draft', draftId: theirs.id });
+  assert.equal(second.status, 201, JSON.stringify(second.body));
+  assert.deepEqual(await list(owner), [], 'gone with the creation');
+
+  // A program manager's request to the PMO uses the draft up as well.
+  const prog = (await owner('GET', '/api/transformation')).body.flatMap((c: any) => c.dimensions)[0];
+  await owner('PUT', '/api/transformation/manager', { kind: 'dimension', id: prog.id, userId: ids.member });
+  const asked = await member('POST', '/api/project-drafts', { name: 'Asked from a draft', programId: prog.id });
+  assert.equal((await list(member))[0].program, prog.name);
+  const sent = await member('POST', '/api/projects', { ...body, name: 'Asked from a draft', programId: prog.id, draftId: asked.body.id });
+  assert.equal(sent.status, 202, JSON.stringify(sent.body));
+  assert.deepEqual(await list(member), []);
+  await member('DELETE', `/api/project-requests/${sent.body.id}`);
+  await owner('PUT', '/api/transformation/manager', { kind: 'dimension', id: prog.id, userId: null });
+
+  // Deleted by its author, once.
+  assert.equal((await head('DELETE', `/api/project-drafts/${mine.id}`)).status, 200);
+  assert.equal((await head('DELETE', `/api/project-drafts/${mine.id}`)).status, 404);
+  for (const made of [first, second]) await owner('POST', `/api/projects/${made.body.project.id}/delete`, { reason: 'Made by the drafts test' });
 });
 
 test('the PMO adds a program to a portfolio; nobody else can', async () => {
