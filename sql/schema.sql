@@ -709,6 +709,20 @@ GO
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'project_requests_status_idx' AND object_id = OBJECT_ID(N'dbo.project_requests'))
 CREATE INDEX project_requests_status_idx ON dbo.project_requests(status, dimension_id);
 GO
+-- The New project form saved half filled, by and for the person filling it (body: the form, as JSON). Not a project:
+-- it goes when the project is created, or when they delete it.
+IF OBJECT_ID(N'dbo.project_drafts', N'U') IS NULL
+CREATE TABLE dbo.project_drafts (
+  id          INT IDENTITY(1,1) NOT NULL CONSTRAINT pk_project_drafts PRIMARY KEY,
+  user_id     INT NOT NULL CONSTRAINT fk_project_drafts_user FOREIGN KEY REFERENCES dbo.users(id),
+  body        NVARCHAR(MAX) NOT NULL CONSTRAINT ck_project_drafts_body CHECK (ISJSON(body) = 1),
+  created_at  DATETIMEOFFSET(3) NOT NULL CONSTRAINT df_project_drafts_created DEFAULT SYSDATETIMEOFFSET(),
+  updated_at  DATETIMEOFFSET(3) NOT NULL CONSTRAINT df_project_drafts_updated DEFAULT SYSDATETIMEOFFSET()
+);
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'project_drafts_user_idx' AND object_id = OBJECT_ID(N'dbo.project_drafts'))
+CREATE INDEX project_drafts_user_idx ON dbo.project_drafts(user_id, updated_at);
+GO
 -- The named steps at the top of the escalation ladder: 'ibe' (Integrated Business Excellence) and 'ceo'.
 -- Settings the PMO changes in the app (such as how long a request may wait), one row each, the value as JSON.
 IF OBJECT_ID(N'dbo.app_settings', N'U') IS NULL
@@ -883,6 +897,7 @@ BEGIN
   UPDATE dbo.owner_requests SET requested_by = NULL WHERE requested_by IN (SELECT id FROM deleted);
   UPDATE dbo.owner_requests SET decided_by = NULL WHERE decided_by IN (SELECT id FROM deleted);
   DELETE FROM dbo.project_requests WHERE requested_by IN (SELECT id FROM deleted);
+  DELETE FROM dbo.project_drafts WHERE user_id IN (SELECT id FROM deleted);
   UPDATE dbo.project_requests SET decided_by = NULL WHERE decided_by IN (SELECT id FROM deleted);
   UPDATE dbo.capabilities SET manager_user_id = NULL WHERE manager_user_id IN (SELECT id FROM deleted);
   UPDATE dbo.dimensions SET manager_user_id = NULL WHERE manager_user_id IN (SELECT id FROM deleted);

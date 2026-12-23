@@ -144,12 +144,15 @@ export function Dialog({
   children,
   footer,
   width,
+  unsaved,
 }: {
   title: ReactNode;
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;
   width?: number;
+  /** A form that can save itself: closing it with changes then offers Save now too. It also knows its own changes. */
+  unsaved?: { dirty: boolean; label: string; save: () => Promise<boolean> };
 }) {
   const { t } = useT();
   const ref = useRef<HTMLDivElement>(null);
@@ -168,7 +171,7 @@ export function Dialog({
       window.removeEventListener('pmo:saved', saved);
     };
   }, []);
-  const guard = useUnsaved(dirty, typeof title === 'string' ? title : t('thisForm'));
+  const guard = useUnsaved(dirty || !!unsaved?.dirty, unsaved?.label ?? (typeof title === 'string' ? title : t('thisForm')), unsaved?.save);
   const closeRef = useLatest(async () => {
     if (await confirmLeave(guard)) onClose();
   });

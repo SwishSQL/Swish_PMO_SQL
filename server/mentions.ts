@@ -65,6 +65,8 @@ export async function mentioned(all: string): Promise<{ id: number; name: string
 
 export function mentionWatcher(req: Request, res: Response, next: NextFunction): void {
   if (!['POST', 'PUT', 'PATCH'].includes(req.method) || !req.user || req.realUser) return next();
+  // A draft of a project is private until it is created: naming someone in it tells nobody yet.
+  if (req.path.startsWith('/project-drafts')) return next();
   const all = texts(req.body).join('\n');
   if (!all.includes('@')) return next();
   res.on('finish', () => {

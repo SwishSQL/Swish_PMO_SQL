@@ -459,6 +459,17 @@ style; a date with no year is the next one; a Friday, a Saturday or a holiday mo
 come from the plan when the person gave none, and rows with no date are left empty and named in the notes, never invented. The result is
 the same editable draft as before: nothing exists until the person presses Create.
 
+## Saving a new project as a draft
+
+**Save as draft** in the New project form (and in the assistant) keeps the project half filled; only its name is needed. Closing the
+form with changes offers to save too. **My drafts**, at the top of the Portfolio, lists them: *Continue* opens the form where it was
+left, *Delete* removes one. A draft from the assistant opens in the form, without the chat.
+
+A draft is not a project: it has no code, is in no list, figure or report, tells nobody (an @name in it included) and does not hold
+the plan project it was started from. Only the person who wrote it sees it, up to 50 each. Who may create the project, and whether it
+is complete, is checked when it is created; the draft goes with that same save, or when a program manager's request is sent to the PMO.
+Kept in `project_drafts`; API: `/api/project-drafts`, and `draftId` on `POST /api/projects`.
+
 ## Emails about work given to you
 
 When mail is set up, three notifications are also sent by email, in English and Arabic, with a button that opens the

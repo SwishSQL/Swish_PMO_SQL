@@ -6,9 +6,11 @@ import { api } from '../api';
 import { useApp } from '../lib/app';
 import { useT } from '../lib/i18n';
 import { deptName } from '../lib/format';
+import { useProjectDraft } from '../lib/projectDraft';
+import { confirmLeave } from '../lib/unsaved';
 import { Dialog, Field } from './ui';
 import { PROJECT_PHASES } from '../../shared/phases';
-import { STAGE_FIELDS, milestoneDateProblems, missingForCreation } from '../../shared/stageRequirements';
+import { STAGE_FIELDS, STAGE_FIELD_KEYS, milestoneDateProblems, missingForCreation } from '../../shared/stageRequirements';
 import { DateInput } from './DateInput';
 import type { ProjectPreset } from './NewProject';
 import { SponsorSelect } from './SponsorSelect';
@@ -76,6 +78,28 @@ export function AiProjectDialog({ onClose, onCreated, preset }: { onClose: () =>
   const [busy, setBusy] = useState(false);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Saved for later, it opens in the form: the project as drafted, without the chat.
+  const later = useProjectDraft(
+    {
+      name: draft.name,
+      nameAr: draft.nameAr,
+      departmentId: draft.departmentId || null,
+      managerId: draft.ownerId || null,
+      sponsor: draft.sponsor,
+      priority: draft.priority,
+      quarterId: quarterId ?? null,
+      description: '',
+      startDate: draft.startDate,
+      endDate: draft.endDate,
+      stage: Object.fromEntries(STAGE_FIELD_KEYS.map((k) => [k, draft[k]])),
+      milestones: draft.milestones.map((m) => ({ name: m.name, date: m.date, phase: m.phase ?? '' })),
+      initiativeId: preset?.initiativeId ?? null,
+      programId: null,
+      step: 0,
+    },
+    null,
+    setError,
+  );
   const logRef = useRef<HTMLDivElement>(null);
   // Seconds waited on the current answer, shown in the chat so the wait is never a silent spinner.
   const [waited, setWaited] = useState(0);
@@ -153,6 +177,7 @@ export function AiProjectDialog({ onClose, onCreated, preset }: { onClose: () =>
         quarterId: quarterId ?? null,
         milestones: draft.milestones.filter((m) => m.name.trim() && m.date),
         ...(preset ? { initiativeId: preset.initiativeId } : {}),
+        ...(later.id ? { draftId: later.id } : {}),
       });
       onCreated(detail.project.id);
     } catch (e) {
@@ -172,6 +197,7 @@ export function AiProjectDialog({ onClose, onCreated, preset }: { onClose: () =>
         </span>
       }
       onClose={onClose}
+      unsaved={{ dirty: later.dirty && !creating, label: draft.name.trim() || t('aiTitle'), save: later.save }}
       width={1080}
       footer={
         <>
@@ -180,8 +206,11 @@ export function AiProjectDialog({ onClose, onCreated, preset }: { onClose: () =>
               {error}
             </span>
           )}
-          <button className="btn" onClick={onClose}>
+          <button className="btn" onClick={async () => (await confirmLeave()) && onClose()}>
             {t('cancel')}
+          </button>
+          <button className="btn" disabled={busy || creating || later.saving || !draft.name.trim()} title={draft.name.trim() ? undefined : t('draftNeedsName')} onClick={async () => (await later.save()) && onClose()}>
+            {t('draftSave')}
           </button>
           <button className="btn btn-primary" disabled={!ready || stillNeeded.length > 0 || creating || busy} onClick={create}>
             {t('aiCreateProject')}

@@ -16,6 +16,7 @@ import { NewProjectDialog } from '../components/NewProject';
 import { AiProjectDialog } from '../components/AiProject';
 import { AskPortfolioDialog } from '../components/AskPortfolio';
 import { TrackerUpdateButton } from '../components/TrackerUpdate';
+import { ProjectDrafts } from '../components/ProjectDrafts';
 import { ProgramNewProject, ProjectRequests } from '../components/ProjectRequests';
 import { GroupGrid, ImportPlanButton, InitiativeDetail, InitiativeList, LinkDialog, ProgramProjects, Trail, locate, parseLevel, projectsAt } from '../components/PlanBrowser';
 import { CountUp, spotlight, stagger } from '../lib/motion';
@@ -326,6 +327,7 @@ export function Portfolio({ path = [] }: { path?: string[] }) {
     return (
       <>
         {head}
+        <ProjectDrafts plan={plan} />
         <div className="panel">
           <Empty
             title={t('noProjectsTitle')}
@@ -370,6 +372,8 @@ export function Portfolio({ path = [] }: { path?: string[] }) {
   return (
     <>
       {head}
+
+      {atRoot && <ProjectDrafts plan={plan} />}
 
       {preview && atRoot && <CategoryCards data={data} sets={sets} milestones={msLoad.data ?? null} value={activeCategory} onChange={setCategory} />}
 

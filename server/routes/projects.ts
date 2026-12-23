@@ -21,6 +21,7 @@ import { PROJECT_PHASES } from '../../shared/phases';
 import { milestoneDateProblems, missingForCreation } from '../../shared/stageRequirements';
 import { assertNotBlocked, releaseDependents, setDependsOn } from '../projectDeps';
 import { planScope } from '../planScope';
+import { dropDraft } from './projectDrafts';
 
 export const projectsRouter = Router();
 
@@ -332,6 +333,10 @@ projectsRouter.post(
     if (!dep[0]) throw new HttpError(400, 'That department does not exist.');
     const planInitiative = optInt(b.initiativeId, 'Plan project');
     const me = req.user!.id;
+    // Made from a saved draft: the draft goes with the same save, so it is never lost if the creation fails.
+    const { draftId: fromDraft, ...asked } = b;
+    const draftId = optInt(fromDraft, 'Draft');
+    const after = (q: Queryable) => dropDraft(q, draftId, me);
 
     // From a program's page: its manager (or its portfolio's) asks, and the PMO approves before the project exists.
     // The PMO creating it there makes it at once. Either way it sits in that program: under the plan project
@@ -359,15 +364,19 @@ projectsRouter.post(
       if (!pmo) {
         const { rows: dup } = await db.query("SELECT 1 FROM project_requests WHERE status = 'pending' AND lower(name) = lower($1) AND dimension_id = $2", [name, programId]);
         if (dup.length) throw new HttpError(409, 'A request for a project with this name is already waiting for the PMO in this program.');
-        const { rows: made } = await db.query(
-          `INSERT INTO project_requests (dimension_id, initiative_id, name, body, requested_by) OUTPUT INSERTED.id VALUES ($1, $2, $3, $4, $5)`,
-          [programId, planInitiative ?? null, name, JSON.stringify({ ...b, managerId }), me],
-        );
+        const made = await db.tx(async (q) => {
+          const { rows } = await q.query(
+            `INSERT INTO project_requests (dimension_id, initiative_id, name, body, requested_by) OUTPUT INSERTED.id VALUES ($1, $2, $3, $4, $5)`,
+            [programId, planInitiative ?? null, name, JSON.stringify({ ...asked, managerId }), me],
+          );
+          await after(q);
+          return rows;
+        });
         await logActivity(db, null, me, 'project.requested', { requestId: made[0].id, name, programId });
         await notify(db, await pmoIds(), { kind: 'project.request', data: { name, program: pg[0].name, by: req.user!.name, requestId: made[0].id } }, me);
         return void res.status(202).json({ requested: true, id: made[0].id });
       }
-      const id = await createProject({ b, name, startDate, endDate, departmentId, depHead: dep[0].head_user_id, managerId, initiativeId: planInitiative ?? null, dimensionId: planInitiative ? null : programId, actor: req.user!, fromPlan: false });
+      const id = await createProject({ b, name, startDate, endDate, departmentId, depHead: dep[0].head_user_id, managerId, initiativeId: planInitiative ?? null, dimensionId: planInitiative ? null : programId, actor: req.user!, fromPlan: false, after });
       return void res.status(201).json(await loadDetail(id));
     }
 
@@ -398,7 +407,7 @@ projectsRouter.post(
       const scope = await planScope(req);
       if (scope && !scope.has(planInitiative)) throw new HttpError(403, 'That plan project is outside your portfolios, programs and department: ask the PMO or its program manager.');
     }
-    const id = await createProject({ b, name, startDate, endDate, departmentId, depHead: dep[0].head_user_id, managerId, initiativeId: planInitiative ?? null, dimensionId: null, actor: req.user!, fromPlan });
+    const id = await createProject({ b, name, startDate, endDate, departmentId, depHead: dep[0].head_user_id, managerId, initiativeId: planInitiative ?? null, dimensionId: null, actor: req.user!, fromPlan, after });
     res.status(201).json(await loadDetail(id));
   }),
 );

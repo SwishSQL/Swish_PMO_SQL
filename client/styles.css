@@ -1075,6 +1075,10 @@ button.me:hover {
   padding: 14px 22px 18px;
   border-top: 1px solid var(--line);
 }
+/* On a phone the buttons take a second line rather than push the popup past the screen. */
+@media (max-width: 560px) {
+  .dialog-foot { flex-wrap: wrap; }
+}
 
 .drawer-scrim {
   position: fixed;
@@ -5817,6 +5821,7 @@ mark.mention { background: color-mix(in oklab, var(--accent, #0f766e) 16%, trans
 
 /* New project requests: a program manager asks, the PMO approves or rejects. */
 .pr-list { margin: 0 0 18px; }
+.draft-list { padding: 16px; }
 .pr-rows { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
 .pr-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; }
 .pr-row[data-status='pending'] { border-color: var(--warn); }
