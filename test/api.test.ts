@@ -1244,7 +1244,7 @@ test('a new project states every stage, with milestones optional, or it is not c
   // Half-stated: refused, saying what each stage still lacks.
   const bare = await owner('POST', '/api/projects', { ...base, complete: false, objective: 'Faster stores' });
   assert.equal(bare.status, 400);
-  assert.match(bare.body.error, /Initiation: Problem statement, High-level scope, Key stakeholders, Business case\./);
+  assert.match(bare.body.error, /Initiation: Problem statement, High-level scope, Key stakeholders, Business case;/);
   assert.match(bare.body.error, /Closure: Acceptance and sign-off\./);
   assert.doesNotMatch(bare.body.error, /milestone/i, 'a missing milestone is not a reason to refuse');
   // A milestone that is given must sit inside the project's dates: refused, saying which one and why.
