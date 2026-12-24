@@ -4,6 +4,7 @@ import { api } from '../api';
 import { useApp, useToast } from '../lib/app';
 import { useT } from '../lib/i18n';
 import { forgetUnsaved } from '../lib/unsaved';
+import { rolesOf } from '../../shared/types';
 import { Avatar, Dialog } from './ui';
 
 // View as: a PMO admin opens the app as a real person sees it (their home page, projects, milestones, what opens
@@ -22,13 +23,13 @@ export function ViewAsDialog({ onClose }: { onClose: () => void }) {
   const toast = useToast();
   const [q, setQ] = useState('');
   const [busy, setBusy] = useState(false);
-  // People grouped by role, the roles that see the least first.
-  const order = ['member', 'pm', 'dept_head', 'executive'];
+  // People grouped by role, the roles that see the least first. Someone with several roles is under each of them.
+  const order = ['member', 'pm', 'program_manager', 'dept_head', 'executive'];
   const groups = useMemo(() => {
     const needle = q.trim().toLowerCase();
     const people = meta.users.filter((u) => u.active && u.id !== meta.me.id && (!needle || `${u.name} ${u.email}`.toLowerCase().includes(needle)));
     const byRole = new Map<string, typeof people>();
-    for (const u of people) byRole.set(u.roleId, [...(byRole.get(u.roleId) ?? []), u]);
+    for (const u of people) for (const id of rolesOf(u)) byRole.set(id, [...(byRole.get(id) ?? []), u]);
     return [...byRole.entries()].sort((a, b) => {
       const ia = order.indexOf(a[0]);
       const ib = order.indexOf(b[0]);
@@ -81,7 +82,7 @@ export function ViewAsDialog({ onClose }: { onClose: () => void }) {
 
 /** The bar on every page while viewing as someone: who, that nothing is saved, and the way out. */
 export function ViewAsBanner() {
-  const { meta, roleName } = useApp();
+  const { meta, roleNames } = useApp();
   const { t, lang } = useT();
   if (!meta.viewingAs) return null;
   const exit = async () => {
@@ -92,7 +93,7 @@ export function ViewAsBanner() {
     <div className="va-banner" role="status">
       <Eye size={18} weight="fill" aria-hidden />
       <span>
-        {t('va_banner', { name: meta.me.name, role: roleName(meta.me.roleId, lang) })}
+        {t('va_banner', { name: meta.me.name, role: roleNames(meta.me, lang).join(' · ') })}
       </span>
       <button className="btn btn-sm" onClick={exit}>
         <SignOut size={14} aria-hidden /> {t('va_exit')}

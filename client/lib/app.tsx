@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { Department, Meta, Permission, User } from '../../shared/types';
+import { rolesOf } from '../../shared/types';
 import { confirmLeave, hasUnsaved } from './unsaved';
 
 // ---- Hash router ------------------------------------------------------------
@@ -50,6 +51,10 @@ interface AppState {
   /** The signed-in person's role allows this. The server checks it again on every call. */
   can: (perm: Permission) => boolean;
   roleName: (roleId: string | undefined, lang: 'en' | 'ar') => string;
+  /** Every role a person holds, by name: their company role first, then their system roles. */
+  roleNames: (u: Pick<User, 'companyRoleId' | 'roleIds'>, lang: 'en' | 'ar') => string[];
+  /** What a person may do: everything their roles allow together. */
+  userCan: (u: Pick<User, 'companyRoleId' | 'roleIds'>, perm: Permission) => boolean;
   /** Edit rights on one project: edit-all, or edit-own and on its team (the owner and the department head count). */
   canEditProject: (managerId: number | null, memberIds: number[], departmentId?: number) => boolean;
   /** Owner, team, stage, budget, dates, planning: edit-all, or edit-own and the project's owner or its department head. */
@@ -103,6 +108,12 @@ export function AppProvider({
         const r = id ? roles.get(id) : undefined;
         return r ? (lang === 'ar' && r.nameAr ? r.nameAr : r.name) : '';
       },
+      roleNames: (u, lang) =>
+        rolesOf(u)
+          .map((id) => roles.get(id))
+          .filter((r) => !!r)
+          .map((r) => (lang === 'ar' && r!.nameAr ? r!.nameAr : r!.name)),
+      userCan: (u, perm) => rolesOf(u).some((id) => roles.get(id)?.permissions.includes(perm)),
       headsDepartment: (departmentId) => departmentId !== undefined && meta.departments.some((d) => d.id === departmentId && d.headUserId === meta.me.id),
       canEditProject: (managerId, memberIds, departmentId) =>
         can('projects.edit_all') ||

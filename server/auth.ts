@@ -4,14 +4,16 @@ import bcrypt from 'bcryptjs';
 import { db } from './db';
 import type { Queryable } from './db';
 import type { Permission, User } from '../shared/types';
-import { ADMIN_ROLE_ID, normalizePermissions } from '../shared/permissions';
+import { ADMIN_ROLE_ID, permissionsFromList } from '../shared/permissions';
 import { mapUser } from './mappers';
 import { isOwnerEmail } from './ownerEmails';
-import { projectVisibleSql } from './visibility';
-import { managesSql } from './visibility';
+import { managesSql, projectVisibleSql, projectWorkSql, roleColumnsSql } from './visibility';
 
 export const SESSION_COOKIE = 'pmo_session';
+// A session ends this many days after it was last used, and in any case this many after signing in.
 const SESSION_DAYS = 14;
+const SESSION_MAX_DAYS = 30;
+const DAY_MS = 86_400_000;
 
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
@@ -44,9 +46,63 @@ export function verifyPassword(plain: string, hash: string): Promise<boolean> {
 
 export async function createSession(userId: number): Promise<{ token: string; expires: Date }> {
   const token = crypto.randomBytes(32).toString('base64url');
-  const expires = new Date(Date.now() + SESSION_DAYS * 86_400_000);
+  const expires = new Date(Date.now() + SESSION_DAYS * DAY_MS);
   await db.query('INSERT INTO sessions (token, user_id, expires_at) VALUES ($1, $2, $3)', [token, userId, expires]);
   return { token, expires };
+}
+
+// ---- Why a session ended -------------------------------------------------------
+// Written to the server log, so a report of "it signed me out" can be answered. A session is named by the start of
+// its hash: enough to follow it from sign-in to the refusal, and useless for signing in.
+
+export const sessionRef = (token: string) => crypto.createHash('sha256').update(token).digest('hex').slice(0, 8);
+export function logSession(what: string): void {
+  console.log(`[session] ${new Date().toISOString()} ${what}`);
+}
+// An open page goes on asking with an ended session: one line for it, not one a minute.
+const refusals = new Set<string>();
+function logRefusalOnce(ref: string): boolean {
+  if (refusals.has(ref)) return false;
+  if (refusals.size > 2000) refusals.clear();
+  refusals.add(ref);
+  return true;
+}
+
+/** Signs the person out everywhere (or everywhere but here), and says why in the log. */
+export async function endSessions(q: Queryable, userId: number, why: string, keepToken?: string): Promise<void> {
+  const { rowCount } = await q.query('DELETE FROM sessions WHERE user_id = $1 AND token <> $2', [userId, keepToken ?? '']);
+  if (rowCount) logSession(`ended user=${userId} count=${rowCount} reason="${why}"`);
+}
+
+async function refusedBecause(token: string): Promise<string> {
+  try {
+    const { rows } = await db.query(
+      `SELECT s.user_id, u.active, CASE WHEN s.expires_at > SYSDATETIMEOFFSET() THEN 0 ELSE 1 END AS expired
+         FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = $1`,
+      [token],
+    );
+    if (!rows[0]) return 'reason="no such session: signed out, password changed or reset, account switched off, or database restored"';
+    return `user=${rows[0].user_id} reason="${!rows[0].active ? 'account switched off' : rows[0].expired ? 'expired' : 'unknown'}"`;
+  } catch {
+    return 'reason="could not be read"';
+  }
+}
+
+export function sessionCookie(req: Request, expires: Date) {
+  return { httpOnly: true, sameSite: 'lax' as const, secure: req.secure, expires };
+}
+
+/** Someone still working is not signed out: a session in use is put off, at most once a day, up to its limit. */
+async function renewSession(req: Request, res: Response, token: string, created: Date, expires: Date): Promise<void> {
+  const next = new Date(Math.min(Date.now() + SESSION_DAYS * DAY_MS, created.getTime() + SESSION_MAX_DAYS * DAY_MS));
+  if (next.getTime() - expires.getTime() < DAY_MS) return;
+  try {
+    await db.query('UPDATE sessions SET expires_at = $2 WHERE token = $1', [token, next]);
+    res.cookie(SESSION_COOKIE, token, sessionCookie(req, next));
+  } catch (error) {
+    // Not renewing is no reason to refuse the request: the next one tries again.
+    console.error('[session] could not renew', error);
+  }
 }
 
 // ---- Invite links ------------------------------------------------------------
@@ -81,10 +137,12 @@ export async function destroySession(token: string): Promise<void> {
   await db.query('DELETE FROM sessions WHERE token = $1', [token]);
 }
 
-/** Permissions come from the role as it is now, read on every request: a role edit applies at once. */
+/** Permissions come from the person's roles as they are now, all of them together, read on every request: a role edit applies at once. */
 export async function requireAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
   const token = req.cookies?.[SESSION_COOKIE];
   if (!token) {
+    // The page asks who is signed in before anyone is: only a refusal of something else is worth a line.
+    if (req.path !== '/meta') logSession(`refused path=${req.path} reason="the browser sent no session cookie"`);
     res.status(401).json({ error: 'Sign in to continue.' });
     return;
   }
@@ -93,9 +151,8 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
   let rows: any[];
   try {
     ({ rows } = await db.query(
-      `SELECT u.*, r.permissions AS role_permissions, s.view_as_user_id FROM sessions s
+      `SELECT u.*, ${roleColumnsSql('u')}, s.view_as_user_id, s.created_at AS session_created, s.expires_at AS session_expires FROM sessions s
          JOIN users u ON u.id = s.user_id
-         JOIN roles r ON r.id = u.role_id
         WHERE s.token = $1 AND s.expires_at > SYSDATETIMEOFFSET() AND u.active = 1`,
       [token],
     ));
@@ -104,9 +161,12 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     return;
   }
   if (!rows[0]) {
+    const ref = sessionRef(token);
+    if (logRefusalOnce(ref)) logSession(`refused ref=${ref} path=${req.path} ${await refusedBecause(token)}`);
     res.status(401).json({ error: 'Your session has ended. Sign in again.' });
     return;
   }
+  await renewSession(req, res, token, new Date(rows[0].session_created), new Date(rows[0].session_expires));
   // On the temporary password from the first-sign-in email, the person may only choose their own password
   // (and the page may ask who they are, to show that screen). Nothing else is served until they have.
   if (rows[0].temp_password && !['/password', '/meta'].includes(req.path)) {
@@ -114,14 +174,14 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     return;
   }
   req.user = mapUser(rows[0]);
-  req.perms = new Set(normalizePermissions(rows[0].role_permissions));
+  req.perms = new Set(permissionsFromList(rows[0].perm_list));
   // View as: a PMO admin sees the app exactly as the chosen person does, and nothing can be saved meanwhile.
   const viewAs = rows[0].view_as_user_id as number | null;
   if (viewAs && req.perms.has('projects.edit_all')) {
     let target: any;
     try {
       ({ rows: [target] } = await db.query(
-        'SELECT u.*, r.permissions AS role_permissions FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = $1 AND u.active = 1',
+        `SELECT u.*, ${roleColumnsSql('u')} FROM users u WHERE u.id = $1 AND u.active = 1`,
         [viewAs],
       ));
     } catch (error) {
@@ -131,7 +191,7 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     if (target) {
       req.realUser = req.user;
       req.user = mapUser(target);
-      req.perms = new Set(normalizePermissions(target.role_permissions));
+      req.perms = new Set(permissionsFromList(target.perm_list));
       if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !VIEW_AS_ALLOWED.some((p) => req.path.endsWith(p))) {
         res.status(423).json({ error: `Test mode: you are viewing as ${req.user.name}. Nothing is saved.`, code: 'test_mode' });
         return;
@@ -184,9 +244,15 @@ export function requirePermission(perm: Permission) {
   };
 }
 
-/** On the project's team, its owner, or the head of its department. */
+/** On the project's team, its manager, or the head of its department. */
 async function isOnTeam(userId: number, projectId: number): Promise<boolean> {
   const { rows } = await db.query(`SELECT 1 FROM projects p WHERE p.id = $1 AND ${projectVisibleSql('p', '$2')}`, [projectId, userId]);
+  return rows.length > 0;
+}
+
+/** The same, without those who are on it only to be kept informed (FYI): they read and change nothing. */
+async function worksOnProject(userId: number, projectId: number): Promise<boolean> {
+  const { rows } = await db.query(`SELECT 1 FROM projects p WHERE p.id = $1 AND ${projectWorkSql('p', '$2')}`, [projectId, userId]);
   return rows.length > 0;
 }
 
@@ -203,7 +269,7 @@ async function runsProject(userId: number, projectId: number): Promise<boolean> 
 /** Edit any project, or the ones you manage or belong to. */
 export async function canEditProject(req: Request, projectId: number): Promise<boolean> {
   if (can(req, 'projects.edit_all')) return true;
-  return can(req, 'projects.edit_own') && isOnTeam(req.user!.id, projectId);
+  return can(req, 'projects.edit_own') && worksOnProject(req.user!.id, projectId);
 }
 
 /**

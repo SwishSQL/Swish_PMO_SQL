@@ -7,7 +7,7 @@ import { idParam, oneOf, optDate, optInt, optStr, str } from '../validate';
 import { PRIORITIES } from '../../shared/types';
 import type { ProjectDraftData, SavedProjectDraft } from '../../shared/types';
 import { PROJECT_PHASES } from '../../shared/phases';
-import { STAGE_FIELD_KEYS } from '../../shared/stageRequirements';
+import { RISK_LEVELS, STAGE_FIELD_KEYS } from '../../shared/stageRequirements';
 
 // The New project form, kept half filled. A draft is not a project: it has no code, counts nowhere, holds no plan
 // project and tells nobody. It belongs to the person who wrote it, and only they see it. Whether they may create the
@@ -20,13 +20,26 @@ const MAX_DRAFTS = 50;
 /** What the form holds, as far as it was filled: only a name is needed. Anything else in the request is dropped. */
 function readDraft(b: any): ProjectDraftData {
   const text = (k: string, max: number) => optStr(b[k], k, max) ?? '';
-  const milestones = Array.isArray(b.milestones) ? b.milestones : [];
-  if (milestones.length > 200) throw new HttpError(400, 'At most 200 milestones in a draft.');
+  const list = (k: string, max: number): any[] => {
+    const v = Array.isArray(b[k]) ? b[k] : [];
+    if (v.length > max) throw new HttpError(400, `At most ${max} ${k} in a draft.`);
+    return v;
+  };
   return {
     name: str(b.name, 'Project name', 160),
-    nameAr: text('nameAr', 160),
     departmentId: optInt(b.departmentId, 'Department'),
-    managerId: optInt(b.managerId, 'Project owner'),
+    departmentIds: list('departmentIds', 200).map((x) => optInt(x, 'Department')).filter((x): x is number => x !== null),
+    allDepartments: b.allDepartments === true,
+    team: list('team', 200).flatMap((m: any) => {
+      const userId = optInt(m?.userId, 'Stakeholder');
+      return userId === null ? [] : [{ userId, role: m?.role === 'FYI' ? ('FYI' as const) : ('Task assignee' as const) }];
+    }),
+    risks: list('risks', 100).map((r: any) => ({
+      title: optStr(r?.title, 'Risk description', 240) ?? '',
+      level: (RISK_LEVELS as readonly string[]).includes(r?.level) ? r.level : 'medium',
+      action: optStr(r?.action, 'Action required', 4000) ?? '',
+    })),
+    managerId: optInt(b.managerId, 'Project manager'),
     sponsor: text('sponsor', 120),
     priority: b.priority ? oneOf(b.priority, 'Priority', PRIORITIES) : 'medium',
     quarterId: optInt(b.quarterId, 'Quarter'),
@@ -34,11 +47,6 @@ function readDraft(b: any): ProjectDraftData {
     startDate: optDate(b.startDate, 'Start date') ?? '',
     endDate: optDate(b.endDate, 'End date') ?? '',
     stage: Object.fromEntries(STAGE_FIELD_KEYS.map((k) => [k, optStr(b.stage?.[k], k, 4000) ?? ''])),
-    milestones: milestones.map((m: any) => ({
-      name: optStr(m?.name, 'Milestone name', 160) ?? '',
-      date: optDate(m?.date, 'Milestone date') ?? '',
-      phase: (PROJECT_PHASES as readonly string[]).includes(m?.phase) ? m.phase : '',
-    })),
     initiativeId: optInt(b.initiativeId, 'Plan project'),
     programId: optInt(b.programId, 'Program'),
     step: optInt(b.step, 'Step', 0, PROJECT_PHASES.length) ?? 0,

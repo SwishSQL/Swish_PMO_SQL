@@ -84,11 +84,11 @@ export function assignmentEmail(
     kind === 'task.assigned'
       ? `${p.by} made you the owner of "${p.name}" in the project ${proj}.`
       : kind === 'project.owner'
-        ? `${p.by} made you the owner of the project ${proj}.`
+        ? `${p.by} made you the project manager of ${proj}.`
         : `${p.by} started the project ${proj} in your department.`;
   const subject =
-    kind === 'task.assigned' ? 'SWiSH PMO: a task was given to you' : kind === 'project.owner' ? 'SWiSH PMO: you own a project' : 'SWiSH PMO: a project in your department';
-  const title = kind === 'task.assigned' ? 'A task is yours' : kind === 'project.owner' ? 'You own a project' : 'A new project in your department';
+    kind === 'task.assigned' ? 'SWiSH PMO: a task was given to you' : kind === 'project.owner' ? 'SWiSH PMO: you are the manager of a project' : 'SWiSH PMO: a project in your department';
+  const title = kind === 'task.assigned' ? 'A task is yours' : kind === 'project.owner' ? 'You manage a project' : 'A new project in your department';
   const rows: [string, string][] = kind === 'task.assigned' ? [['Task', p.name], ['Project', proj], ['Given by', p.by]] : [['Project', proj], [kind === 'project.owner' ? 'Given by' : 'Started by', p.by]];
   return layout(first, news, p.url, subject, { title, rows });
 }

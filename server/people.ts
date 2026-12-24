@@ -4,6 +4,17 @@
 
 import type { Queryable } from './db';
 import { db } from './db';
+import { STORED_TASK_ASSIGNEE } from './visibility';
+
+/** Whoever is given a task is on that project's team from then on: as a task assignee, unless they are on it already. */
+export async function joinAsAssignee(q: Queryable, projectId: number, userId: number | null): Promise<void> {
+  if (!userId) return;
+  await q.query(
+    `INSERT INTO project_members (project_id, user_id, role) SELECT $1, $2, '${STORED_TASK_ASSIGNEE}'
+      WHERE NOT EXISTS (SELECT 1 FROM project_members WHERE project_id = $1 AND user_id = $2)`,
+    [projectId, userId],
+  );
+}
 
 /** Lower-case, no punctuation, single spaces: "Mo. Alsayed" and "mo alsayed" match. */
 export function norm(s: string | null | undefined): string {
@@ -99,12 +110,12 @@ export async function linkPeople(q: Queryable = db): Promise<{ tasks: number; pr
   // Whoever owns or co-owns a task is on that project's team, so they can update it.
   await q.query(
     `INSERT INTO project_members (project_id, user_id, role)
-     SELECT DISTINCT t.project_id, c.user_id, 'Member' FROM task_coowners c JOIN tasks t ON t.id = c.task_id
+     SELECT DISTINCT t.project_id, c.user_id, '${STORED_TASK_ASSIGNEE}' FROM task_coowners c JOIN tasks t ON t.id = c.task_id
       WHERE NOT EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = t.project_id AND m.user_id = c.user_id)`,
   );
   await q.query(
     `INSERT INTO project_members (project_id, user_id, role)
-     SELECT DISTINCT t.project_id, t.assignee_id, 'Member' FROM tasks t WHERE t.assignee_id IS NOT NULL
+     SELECT DISTINCT t.project_id, t.assignee_id, '${STORED_TASK_ASSIGNEE}' FROM tasks t WHERE t.assignee_id IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = t.project_id AND m.user_id = t.assignee_id)`,
   );
   return { tasks, projects };

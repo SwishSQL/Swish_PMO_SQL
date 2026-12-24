@@ -1,14 +1,64 @@
-// Who sees what, as SQL. One place, so a project's team, its owner and its department head can never be
+// Who sees what, as SQL. One place, so a project's team, its manager and its department head can never be
 // counted differently in two lists.
 
+/** The person in row `u` may do this, through any of their roles (their company role and their system roles). */
+export function hasPermSql(u: string, perm: string): string {
+  if (!/^[a-z_.]+$/.test(perm)) throw new Error(`Not a permission: ${perm}`);
+  return `EXISTS (SELECT 1 FROM user_perms up_ WHERE up_.user_id = ${u}.id AND up_.perm = '${perm}')`;
+}
+
+/** A column that goes with a users row `u`: their system roles, as a comma-separated list (mapUser reads it). */
+export function roleListSql(u: string): string {
+  return `(SELECT STRING_AGG(CAST(ur_.role_id AS NVARCHAR(MAX)), ',') FROM user_roles ur_ WHERE ur_.user_id = ${u}.id) AS role_list`;
+}
+
+/** The same, with everything the person may do (perm_list), for the one who is signed in. */
+export function roleColumnsSql(u: string): string {
+  return `${roleListSql(u)},
+          (SELECT STRING_AGG(CAST(up_.perm AS NVARCHAR(MAX)), ',') FROM user_perms up_ WHERE up_.user_id = ${u}.id) AS perm_list`;
+}
+
 /**
- * A project is visible to $param when it is null (sees everything), or the person owns it, heads its department,
- * has a task or milestone in it (owner or co-owner), or is on its team in a named role (team lead, expert,
- * reviewer, PMO coordinator). A plain "Member" with nothing given to them does not see it yet: no confusion.
+ * How a person's role on a project is written in project_members.role. A task assignee is written 'Member', as it
+ * always was, so an older version of the application reads every team the way it did. Every other role is written
+ * as it is named.
+ */
+export const STORED_TASK_ASSIGNEE = 'Member';
+export function storedTeamRole(role: string): string {
+  return role === 'Task assignee' ? STORED_TASK_ASSIGNEE : role;
+}
+export function teamRoleOf(stored: string): string {
+  return stored === STORED_TASK_ASSIGNEE ? 'Task assignee' : stored;
+}
+
+/**
+ * A project is visible to $param when it is null (sees everything), or the person manages it, heads its department,
+ * has a task or milestone in it (owner or co-owner), is on its team as a team member or FYI, or belongs to (or heads)
+ * a department that receives its outcome. A task assignee with nothing given to them does not see it yet: no
+ * confusion.
  */
 export function projectVisibleSql(p: string, param: string): string {
+  return `(${teamSql(p, param, "'Task assignee', 'Member'")} OR ${beneficiarySql(p, param)})`;
+}
+
+/** The person belongs to, or heads, a department the project is for: they are kept informed, and change nothing. */
+function beneficiarySql(p: string, param: string): string {
+  return `EXISTS (SELECT 1 FROM users bu_ WHERE bu_.id = ${param} AND (
+       (${p}.all_departments = 1 AND bu_.department_id IS NOT NULL)
+    OR EXISTS (SELECT 1 FROM project_departments bd_ JOIN departments bdd_ ON bdd_.id = bd_.department_id
+                WHERE bd_.project_id = ${p}.id AND (bd_.department_id = bu_.department_id OR bdd_.head_user_id = bu_.id))))`;
+}
+
+/**
+ * The same, for changing things in the project: someone who is on it only as FYI reads it and changes nothing.
+ */
+export function projectWorkSql(p: string, param: string): string {
+  return teamSql(p, param, "'Task assignee', 'Member', 'FYI'");
+}
+
+function teamSql(p: string, param: string, notRoles: string): string {
   return `(${param} IS NULL OR ${p}.manager_id = ${param}
-    OR EXISTS (SELECT 1 FROM project_members pm_ WHERE pm_.project_id = ${p}.id AND pm_.user_id = ${param} AND pm_.role <> 'Member')
+    OR EXISTS (SELECT 1 FROM project_members pm_ WHERE pm_.project_id = ${p}.id AND pm_.user_id = ${param} AND pm_.role NOT IN (${notRoles}))
     OR EXISTS (SELECT 1 FROM tasks tv_ WHERE tv_.project_id = ${p}.id AND tv_.status <> 'cancelled'
                  AND (tv_.assignee_id = ${param} OR EXISTS (SELECT 1 FROM task_coowners tc2_ WHERE tc2_.task_id = tv_.id AND tc2_.user_id = ${param})))
     OR EXISTS (SELECT 1 FROM departments hd_ WHERE hd_.id = ${p}.department_id AND hd_.head_user_id = ${param})

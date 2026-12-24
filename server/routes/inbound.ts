@@ -5,7 +5,8 @@ import { actionProject, actionSize, buildFocus, cancelAction, confirmAction, pic
 import type { Person } from '../emailActions';
 import { inboundEnabled, replyRef, webhookAllowed } from '../inbound';
 import { answerEmail, appBase, mailEnabled, sendMail } from '../mail';
-import { normalizePermissions } from '../../shared/permissions';
+import { permissionsFromList } from '../../shared/permissions';
+import { roleColumnsSql } from '../visibility';
 import { todayIso } from '../../shared/dates';
 import { portfolioSnapshot } from './ask';
 
@@ -42,7 +43,7 @@ export async function answerReply(m: any): Promise<void> {
     return;
   }
   const { rows } = await db.query(
-    `SELECT u.id, u.name, u.email, r.permissions AS role_permissions__json FROM users u JOIN roles r ON r.id = u.role_id
+    `SELECT u.id, u.name, u.email, ${roleColumnsSql('u')} FROM users u
       WHERE LOWER(u.email) = $1 AND u.active = 1 AND u.temp_password = 0`,
     [from],
   );
@@ -83,7 +84,7 @@ export async function answerReply(m: any): Promise<void> {
   if (!aiEnabled()) return;
 
   const projectId = ref.startsWith('p') ? Number(ref.slice(1)) : actionId ? await actionProject(user.id, actionId) : null;
-  const perms = new Set(normalizePermissions(user.role_permissions));
+  const perms = new Set(permissionsFromList(user.perm_list));
   const snapshot = await portfolioSnapshot(perms.has('projects.view_all') || perms.has('projects.edit_all') ? null : user.id);
   const today = todayIso();
   // What came before in the thread (the quoted earlier emails), so "this project" can be understood.

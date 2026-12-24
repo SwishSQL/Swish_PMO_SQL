@@ -6,7 +6,7 @@ import '@fontsource/ibm-plex-sans-arabic/400.css';
 import '@fontsource/ibm-plex-sans-arabic/500.css';
 import '@fontsource/ibm-plex-sans-arabic/600.css';
 import './styles.css';
-import { StrictMode, Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import { StrictMode, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { EASE_OUT } from './lib/motion';
@@ -27,6 +27,7 @@ import { Assignments } from './pages/Assignments';
 import { Insights } from './pages/Insights';
 import { FollowUp } from './pages/FollowUp';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { SessionExpired } from './components/SessionExpired';
 import { installFreshVersion, lazyPage } from './lib/fresh';
 
 // Only the Portfolio, the sign-in and My work ride in the first download. The rest load the first
@@ -51,6 +52,10 @@ function App() {
   const [meta, setMeta] = useState<Meta | null>(null);
   const [state, setState] = useState<'loading' | 'in' | 'out'>('loading');
   const route = useRoute();
+  // The session ended while the app was open: the page stays, and asks for the sign-in over it.
+  const [expired, setExpired] = useState(false);
+  const metaRef = useRef<Meta | null>(null);
+  metaRef.current = meta;
 
   const setLang = useCallback((l: Lang) => {
     setLangState(l);
@@ -71,7 +76,27 @@ function App() {
       setMeta(await api.get<Meta>('/api/meta'));
       setState('in');
     } catch {
-      setState('out');
+      // Signed in already, a read that fails (the server restarting, the network gone) signs nobody out: an ended
+      // session says so itself, and nothing on screen is thrown away for the rest.
+      if (!metaRef.current) setState('out');
+    }
+  }, []);
+
+  // Is the person signed in again? The same one carries on where they were; anyone else starts afresh.
+  const resume = useCallback(async () => {
+    try {
+      const next = await api.get<Meta>('/api/meta');
+      if (next.me.id !== metaRef.current?.me.id) {
+        clearLoadCache();
+        window.location.reload();
+        return true;
+      }
+      setMeta(next);
+      setExpired(false);
+      window.dispatchEvent(new Event('pmo:signed-in'));
+      return true;
+    } catch {
+      return false;
     }
   }, []);
 
@@ -97,8 +122,8 @@ function App() {
 
   useEffect(() => {
     reloadMeta();
-    // Whatever was cached belongs to the person who just left.
-    const out = () => (clearLoadCache(), setState('out'));
+    // With the app open, it is kept as it is under a sign-in; before that, there is only the sign-in page.
+    const out = () => (metaRef.current ? setExpired(true) : setState('out'));
     window.addEventListener('pmo:signed-out', out);
     return () => window.removeEventListener('pmo:signed-out', out);
   }, [reloadMeta]);
@@ -113,7 +138,10 @@ function App() {
 
   const signOut = async () => {
     await api.post('/api/auth/logout').catch(() => undefined);
+    // Whatever was cached belongs to the person who just left.
     clearLoadCache();
+    metaRef.current = null;
+    setExpired(false);
     setMeta(null);
     setState('out');
   };
@@ -227,6 +255,7 @@ function App() {
         <ToastProvider>
           {body}
           <UnsavedPrompt />
+          {expired && meta && state === 'in' && <SessionExpired email={meta.viewingAs ? '' : meta.me.email} check={resume} onLeave={signOut} />}
         </ToastProvider>
       </LangContext.Provider>
     </MotionConfig>

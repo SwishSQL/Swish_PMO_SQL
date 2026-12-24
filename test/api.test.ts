@@ -33,6 +33,40 @@ async function adminRun(text: string) {
     await pool.close();
   }
 }
+/** A query on the database under test: for what the application stores, and to write as another version would. */
+async function testRun(text: string): Promise<any[]> {
+  const pool = await new sql.ConnectionPool({ ...admin(), database: testDb }).connect();
+  try {
+    return (await pool.request().batch(text)).recordset ?? [];
+  } finally {
+    await pool.close();
+  }
+}
+let serverEnv: NodeJS.ProcessEnv = {};
+/** A second start of the application on the same database, as after an update. Returns what it printed. */
+async function startAgain(): Promise<string> {
+  const again = spawn(process.execPath, [path.join(ROOT, 'node_modules/tsx/dist/cli.mjs'), path.join(ROOT, 'server/index.ts')], { cwd: dir, env: { ...serverEnv, PORT: String(PORT + 1000) } });
+  let out = '';
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`the second start did not finish:\n${out}`)), 90_000);
+    const on = (chunk: Buffer) => {
+      out += chunk.toString();
+      if (/listening on/.test(out)) {
+        clearTimeout(timer);
+        resolve();
+      }
+    };
+    again.stdout!.on('data', on);
+    again.stderr!.on('data', on);
+    again.on('exit', (code) => reject(new Error(`the second start exited (${code}):\n${out}`)));
+  });
+  await new Promise<void>((resolve) => {
+    if (again.exitCode !== null || again.signalCode !== null) return resolve();
+    again.once('exit', () => resolve());
+    again.kill();
+  });
+  return out;
+}
 let ownerToken = '';
 let log = '';
 
@@ -165,6 +199,7 @@ before(async () => {
     MSSQL_DATABASE: testDb,
   };
   for (const k of ['DATABASE_URL', 'NODE_ENV', 'RAILWAY_ENVIRONMENT', 'RAILWAY_ENVIRONMENT_NAME', 'APP_URL', 'RAILWAY_PUBLIC_DOMAIN']) delete env[k];
+  serverEnv = env;
   // Started from the temp folder, so no local .env is read.
   server = spawn(process.execPath, [path.join(ROOT, 'node_modules/tsx/dist/cli.mjs'), path.join(ROOT, 'server/index.ts')], { cwd: dir, env });
   await new Promise<void>((resolve, reject) => {
@@ -202,6 +237,7 @@ type Call = (method: string, url: string, body?: unknown) => Promise<{ status: n
  * A new project must state every stage (shared/stageRequirements); a milestone in each is optional. Most tests are
  * about something else: this fills in what they leave out, and a milestone per stage inside their dates (unless
  * the body says noMilestones: true), unless the body says complete: false (the test of the rule itself).
+ * It also names a beneficiary department (one with nobody in it, so it shows the project to nobody) and a risk.
  */
 function completeProject(body: any): any {
   if (!body || typeof body !== 'object' || body.complete === false) {
@@ -213,6 +249,8 @@ function completeProject(body: any): any {
   delete out.noMilestones;
   for (const [k, v] of Object.entries({ sponsor: 'Test Sponsor', objective: 'Deliver the agreed change', problemStatement: 'The current way is slow', scope: 'In: the pilot stores', stakeholders: 'Operations, Finance', businessCase: 'Saves time and cost', budget: '0', resources: 'The project team', riskPlan: 'Weekly risk review', deliverables: 'The working solution', successMetric: 'Adoption rate', successTarget: '90% of stores', acceptanceCriteria: 'Signed off by the sponsor' }))
     if (out[k] === undefined || out[k] === '') out[k] = v;
+  if (!out.allDepartments && !out.departmentIds?.length) out.departmentIds = [ids.quiet];
+  if (!out.risks?.length) out.risks = [{ title: 'Supplier delay', level: 'medium', action: 'Review weekly' }];
   const ms = Array.isArray(out.milestones) ? [...out.milestones] : [];
   const phases = ['Initiation', 'Planning', 'Execution', 'Monitoring & Control', 'Closure'];
   const start = out.startDate;
@@ -288,6 +326,9 @@ test('accounts: company email only, and set up by link', async () => {
   const gmail = await owner('POST', '/api/users', { email: 'someone@gmail.com', name: 'Outside', roleId: 'member' });
   assert.equal(gmail.status, 400);
   const firstDept = (await owner('GET', '/api/meta')).body.departments[0].id;
+  const quiet = await owner('POST', '/api/departments', { name: 'Quiet Test Department', code: 'QTD' });
+  assert.equal(quiet.status, 201, JSON.stringify(quiet.body));
+  ids.quiet = quiet.body.id;
   for (const [key, c, email, name, roleId] of [
     ['pm', pm, 'pm.test@swishhh.net', 'Nora Manager', 'pm'],
     ['member', member, 'member.test@swishhh.net', 'Omar Member', 'member'],
@@ -320,13 +361,14 @@ test('a project with a manager, a team and milestones; outsiders cannot see it',
   ids.project = r.body.project.id;
   ids.design = r.body.tasks.find((t: any) => t.name === 'Design signed off').id;
   ids.golive = r.body.tasks.find((t: any) => t.name === 'Go live').id;
-  // On the team as a plain Member with nothing given to them yet: they do not see it until they have work in it.
+  // On the team as a task assignee with nothing given to them yet: they do not see it until they have work in it.
   assert.equal((await member('GET', `/api/projects/${ids.project}`)).status, 404);
   assert.ok([403, 404].includes((await outsider('GET', `/api/projects/${ids.project}`)).status));
-  assert.equal((await member('GET', '/api/notifications')).body.filter((n: any) => n.kind === 'team.added').length, 1);
+  // Nor is told about it: a notice would open a page that says there is no such project.
+  assert.equal((await member('GET', '/api/notifications')).body.filter((n: any) => n.kind === 'team.added').length, 0);
 });
 
-test('the project owner gives work out; a member changes only what is given to them', async () => {
+test('the project manager gives work out; a member changes only what is given to them', async () => {
   // Not given yet: the member can neither change nor even read the milestone.
   assert.equal((await member('PATCH', `/api/tasks/${ids.golive}`, { progress: 10 })).status, 403);
   assert.equal((await member('GET', `/api/tasks/${ids.golive}/changes`)).status, 404);
@@ -470,7 +512,7 @@ test('search: sees only your projects, folds Arabic letter forms, and treats % l
   assert.equal((await client()('GET', '/api/search?q=rollout')).status, 401);
 });
 
-// ---- The hierarchy: company owner, department head, project owner, employee -------------------------
+// ---- The hierarchy: company owner, department head, project manager, employee -----------------------
 
 const head = client();
 const cowner = client();
@@ -507,13 +549,13 @@ test('only a department head starts a project, in their own department; the comp
     ...extra,
   });
   assert.equal((await member('POST', '/api/projects', body(dA.id))).status, 403, 'an employee cannot start one');
-  assert.equal((await pm('POST', '/api/projects', body(dA.id))).status, 403, 'nor a project owner');
+  assert.equal((await pm('POST', '/api/projects', body(dA.id))).status, 403, 'nor a project manager');
   assert.equal((await head('POST', '/api/projects', body(dB.id))).status, 403, 'a head cannot start one in another department');
 
   const own = await head('POST', '/api/projects', body(dA.id));
   assert.equal(own.status, 201, JSON.stringify(own.body));
-  assert.equal(own.body.project.managerId, ids.head, 'the head owns it unless they name someone');
-  // The same person is a project owner here and an ordinary employee in "Test rollout".
+  assert.equal(own.body.project.managerId, ids.head, 'whoever creates it manages it unless they name someone');
+  // The same person is a project manager here and an ordinary employee in "Test rollout".
   const named = await head('POST', '/api/projects', body(dA.id, { managerId: ids.member }));
   assert.equal(named.status, 201);
   assert.equal(named.body.project.managerId, ids.member);
@@ -522,12 +564,17 @@ test('only a department head starts a project, in their own department; the comp
   assert.equal(planned.status, 201, JSON.stringify(planned.body));
   assert.equal((await member('POST', `/api/projects/${ids.project}/tasks`, { kind: 'task', name: 'Not allowed here', startDate: sun, endDate: sun })).status, 403);
 
-  // The company owner starts one in any department: the department head gets it and is told.
+  // The company owner starts one in any department but changes nothing, so it goes to the head of that department,
+  // who is told, unless they name someone else.
   const handed = await cowner('POST', '/api/projects', body(dA.id));
   assert.equal(handed.status, 201, JSON.stringify(handed.body));
-  assert.equal(handed.body.project.managerId, ids.head);
+  assert.equal(handed.body.project.managerId, ids.head, 'someone who can run it');
   const told = (await head('GET', '/api/notifications')).body.filter((n: any) => n.projectId === handed.body.project.id);
   assert.ok(told.length > 0, 'the head hears about it');
+  // Named, the department head runs it.
+  const given = await cowner('POST', '/api/projects', body(dA.id, { managerId: ids.head }));
+  assert.equal(given.status, 201, JSON.stringify(given.body));
+  assert.equal(given.body.project.managerId, ids.head);
 });
 
 test('what each level sees', async () => {
@@ -557,15 +604,16 @@ test('what each level sees', async () => {
   const mgr = (await head('GET', `/api/projects/${pid}`)).body.project.managerId;
   const notOwner = [ids.pm, ids.member].find((u) => u !== mgr);
   assert.equal((await head('PUT', `/api/projects/${pid}/members`, { members: [{ userId: notOwner, role: 'Project owner' }] })).status, 400, 'not a role of the list');
-  assert.equal((await head('PUT', `/api/projects/${pid}/members`, { members: [{ userId: notOwner, role: 'Project manager' }] })).status, 400, 'only the owner is the project manager');
+  assert.equal((await head('PUT', `/api/projects/${pid}/members`, { members: [{ userId: notOwner, role: 'Project manager' }] })).status, 400, 'only the one who runs it is the project manager');
   const team = await head('PUT', `/api/projects/${pid}/members`, { members: [{ userId: ids.pm, role: 'Team lead' }, { userId: ids.member, role: 'Member' }] });
   assert.equal(team.status, 200, JSON.stringify(team.body));
   const roles = Object.fromEntries(team.body.members.map((m: any) => [m.userId, m.role]));
-  if (mgr) assert.equal(roles[mgr], 'Project manager', 'the owner is always the project manager');
+  if (mgr) assert.equal(roles[mgr], 'Project manager', 'whoever runs it is always the project manager');
+  assert.equal(roles[ids.member], mgr === ids.member ? 'Project manager' : 'Task assignee', 'Member, as it was called before, is the task assignee');
 
   // A member sees the whole plan of a project they see, and opens only what is given to them.
   const plain = (ts: any[]) => ts.filter((t: any) => t.kind !== 'summary' && !t.systemKey && !t.name.endsWith(' gate')).map((t: any) => t.name).sort();
-  assert.equal((await member('GET', `/api/projects/${pid}`)).status, 404, 'a plain member with no work in it does not see it yet');
+  assert.equal((await member('GET', `/api/projects/${pid}`)).status, 404, 'a task assignee with no work in it does not see it yet');
   const alpha = seen.tasks.find((t: any) => t.name === 'Alpha');
   await pm('PATCH', `/api/tasks/${alpha.id}`, { assigneeId: ids.member });
   assert.deepEqual(plain((await member('GET', `/api/projects/${pid}`)).body.tasks), ['Alpha', 'Beta'], 'with a milestone, the whole plan');
@@ -623,6 +671,8 @@ test('a project closes only when a PMO admin approves a request', async () => {
   await pm('POST', `/api/projects/${P}/closure-request`, { note: 'Done now', deliveryUrl: 'https://swish.example/final', ...closeDocs() });
   const again = (await owner('GET', '/api/closure-requests/pending')).body[0];
   assert.equal((await owner('POST', `/api/closure-requests/${again.id}/decide`, { decision: 'approve' })).status, 200);
+  const closedNow = (await owner('GET', '/api/projects?quarter=')).body.find((p: any) => p.id === P);
+  assert.equal(closedNow.closedOn, todayIso(), 'the list says which day it was closed, for the quarterly figures');
   detail = (await pm('GET', `/api/projects/${P}`)).body;
   assert.equal(detail.project.stage, 'closure');
   assert.equal(detail.project.health, 'done');
@@ -672,15 +722,10 @@ test('assistant: only people who may start a project can use it, and the model s
   const sys = sysOf(call);
   const meta = (await owner('GET', '/api/meta')).body;
   const nameOf = (id: number) => meta.departments.find((d: any) => d.id === id).name;
-  assert.ok(sys.includes(`"name": "${nameOf(ids.deptA)}"`), 'the head own department is offered');
-  assert.ok(!sys.includes(`"name": "${nameOf(ids.deptB)}"`), 'another department is not');
+  assert.ok(sys.includes(`"name": "${nameOf(ids.deptA)}"`) && sys.includes(`"name": "${nameOf(ids.deptB)}"`), 'any department may receive the outcome');
   assert.ok(!/@swishhh\.net/.test(sys), 'no email address goes to the model');
   assert.ok(sys.includes('Hana Head'), 'people are offered by name');
 
-  // The company owner may start one anywhere: every department is offered.
-  await cowner('POST', '/api/ai/project-draft', say('A project'));
-  const wide = sysOf(aiCalls[aiCalls.length - 1]);
-  for (const d of meta.departments) assert.ok(wide.includes(`"name": "${d.name}"`), `department ${d.name} offered to the company owner`);
 });
 
 test('assistant: whatever the model returns is made safe before it reaches the person', async () => {
@@ -689,8 +734,12 @@ test('assistant: whatever the model returns is made safe before it reaches the p
     assumptions: ['I proposed the dates'],
     draft: {
       name: '  Sorting hall  ',
-      nameAr: '',
       departmentId: ids.deptB, // not theirs: dropped
+      departmentIds: [999999], // not a department: dropped
+      risks: [
+        { title: '  Late delivery  ', level: 'extreme', action: ' Order early ' }, // not a level: medium
+        { title: '   ', level: 'low', action: '' }, // empty: dropped
+      ],
       ownerId: 987654, // not a person: dropped
       sponsor: '',
       priority: 'urgent', // not a priority: medium
@@ -698,12 +747,7 @@ test('assistant: whatever the model returns is made safe before it reaches the p
       scope: '',
       startDate: sun,
       endDate: addDays(sun, 30),
-      milestones: [
-        { name: 'Go live', date: addDays(sun, 100) }, // after the end: pulled back to the end
-        { name: 'Design', date: addDays(sun, 5) }, // a Friday: moved to the next working day
-        { name: 'Kick-off', date: addDays(sun, -10) }, // before the start: pulled to the start
-        { name: '   ', date: addDays(sun, 3) }, // no name: dropped
-      ],
+      milestones: [{ name: 'Go live', date: addDays(sun, 10) }], // not part of a new project: dropped
     },
   };
   const r = await head('POST', '/api/ai/project-draft', say('Sorting hall project, go live end of the quarter'));
@@ -714,11 +758,9 @@ test('assistant: whatever the model returns is made safe before it reaches the p
   assert.equal(d.ownerId, 0);
   assert.equal(d.priority, 'medium');
   assert.deepEqual(r.body.missing, ['department']);
-  assert.deepEqual(d.milestones.map((m: any) => m.name), ['Kick-off', 'Design', 'Go live']);
-  assert.equal(d.milestones[0].date, sun);
-  assert.equal(weekday(d.milestones[1].date) <= 4, true, 'a working day');
-  assert.equal(d.milestones[1].date, addDays(sun, 7));
-  assert.equal(d.milestones[2].date, addDays(sun, 30));
+  assert.deepEqual(d.departmentIds, []);
+  assert.deepEqual(d.risks, [{ title: 'Late delivery', level: 'medium', action: 'Order early' }]);
+  assert.ok(!('milestones' in d), 'milestones are planned afterwards');
   assert.deepEqual(r.body.assumptions, ['I proposed the dates']);
 
   // The person fixes the department by hand, and the next turn carries that draft to the model.
@@ -726,7 +768,7 @@ test('assistant: whatever the model returns is made safe before it reaches the p
     messages: [
       { role: 'user', content: 'Sorting hall project' },
       { role: 'assistant', content: 'Here is a draft.' },
-      { role: 'user', content: 'Add a Testing milestone' },
+      { role: 'user', content: 'Add a risk about testing' },
     ],
     draft: { ...d, departmentId: ids.deptA, name: 'Sorting hall (edited)' },
   });
@@ -741,7 +783,7 @@ test('assistant: whatever the model returns is made safe before it reaches the p
 });
 
 test('assistant: the draft becomes a project only through the normal creation, with its rules', async () => {
-  aiAnswer = { reply: 'Done.', assumptions: [], draft: { name: 'Assistant project', nameAr: '', departmentId: ids.deptA, ownerId: ids.member, sponsor: '', priority: 'high', objective: 'Check the flow', scope: '', startDate: sun, endDate: addDays(sun, 30), milestones: [{ name: 'First', date: addDays(sun, 7) }, { name: 'Second', date: addDays(sun, 14) }] } };
+  aiAnswer = { reply: 'Done.', assumptions: [], draft: { name: 'Assistant project', departmentId: ids.deptA, departmentIds: [ids.quiet], ownerId: ids.member, sponsor: '', priority: 'high', objective: 'Check the flow', scope: '', startDate: sun, endDate: addDays(sun, 30), risks: [{ title: 'First risk', level: 'high', action: 'Watch it' }, { title: 'Second risk', level: 'low', action: 'Note it' }] } };
   const r = await head('POST', '/api/ai/project-draft', say('Assistant project'));
   assert.deepEqual(r.body.missing, []);
   const draft = r.body.draft;
@@ -750,7 +792,8 @@ test('assistant: the draft becomes a project only through the normal creation, w
   const made = await head('POST', '/api/projects', body);
   assert.equal(made.status, 201, JSON.stringify(made.body));
   assert.equal(made.body.project.managerId, ids.member);
-  assert.deepEqual(made.body.tasks.filter((t: any) => t.kind !== 'summary' && !t.systemKey && !t.name.endsWith(' gate')).map((t: any) => t.name).sort(), ['First', 'Second']);
+  assert.deepEqual(made.body.risks.map((x: any) => x.title).sort(), ['First risk', 'Second risk']);
+  assert.deepEqual(made.body.project.departmentIds, [ids.quiet]);
   // The same draft, sent by someone who may not start a project there, is refused like any other.
   assert.equal((await member('POST', '/api/projects', body)).status, 403);
 });
@@ -839,21 +882,21 @@ test('ask the portfolio: answers from what the person can see, only reads, and l
   assert.equal((await member('POST', '/api/ai/ask', { messages: [] })).status, 400);
 });
 
-test('assistant: a long pasted plan is accepted and its milestones kept', async () => {
+test('assistant: a long pasted plan is accepted', async () => {
   const rows = Array.from({ length: 60 }, (_, i) => `Step ${i + 1} - finish ${addDays(sun, 2 + i)}`).join('\n');
   aiAnswer = {
     reply: 'Read 60 rows.',
     assumptions: ['60 rows read'],
     draft: {
-      name: 'Imported plan', nameAr: '', departmentId: ids.deptA, ownerId: 0, sponsor: '', priority: 'medium', objective: '', scope: '',
-      startDate: sun, endDate: addDays(sun, 90),
-      milestones: Array.from({ length: 60 }, (_, i) => ({ name: `Step ${i + 1}`, date: addDays(sun, 2 + i) })),
+      name: 'Imported plan', departmentId: ids.deptA, ownerId: 0, sponsor: '', priority: 'medium', objective: '', scope: '',
+      startDate: sun, endDate: addDays(sun, 90), deliverables: 'Sixty steps',
     },
   };
   const before = aiCalls.length;
   const r = await head('POST', '/api/ai/project-draft', { messages: [{ role: 'user', content: 'Create the project from this plan:\n' + rows }] });
   assert.equal(r.status, 200, JSON.stringify(r.body));
-  assert.equal(r.body.draft.milestones.length, 60, 'more than the old 30-row limit');
+  assert.equal(r.body.draft.deliverables, 'Sixty steps');
+  assert.equal(r.body.draft.endDate, addDays(sun, 90));
   assert.ok(JSON.stringify(aiCalls[before]).includes('PASTED PLANS'), 'the model is told how to read a pasted plan');
 });
 
@@ -890,6 +933,86 @@ test('assistant: a model that rejects the optional settings is asked again with 
   const [first, second] = aiCalls.slice(before);
   assert.ok(first.thinking && first.fallbacks, 'first the full request');
   assert.ok(!second.thinking && !second.fallbacks && second.output_config.format, 'then the plain one, still with the fixed shape');
+});
+
+// ---- New project: beneficiaries, stakeholders, the Risk Register -------------------------------------
+
+test('a beneficiary department sees the project and its progress only; each stakeholder gets what their part says', async () => {
+  const meta = (await owner('GET', '/api/meta')).body;
+  const receiving = await owner('POST', '/api/departments', { name: 'Receiving Test Department', code: 'RTD' });
+  const make = async (key: string, name: string) => {
+    const c = client();
+    const u = await owner('POST', '/api/users', { email: `${key}.test@swishhh.net`, name, roleId: 'member', departmentId: receiving.body.id });
+    assert.equal(u.status, 201, JSON.stringify(u.body));
+    await activate(c, tokenOf(`${key}.test@swishhh.net`));
+    return { c, id: u.body.id as number };
+  };
+  const reader = await make('reader', 'Rana Reader');
+  const fyi = await make('informed', 'Fadi Informed');
+  const doer = await make('doer', 'Dina Doer');
+  const base = { name: 'Beneficiary rules', departmentId: meta.departments[0].id, managerId: ids.pm, startDate: sun, endDate: addDays(sun, 30), budget: '5000' };
+
+  // Refused without a risk, or without saying who receives the outcome.
+  const full = { ...base, sponsor: 'S', objective: 'o', problemStatement: 'p', scope: 's', stakeholders: 'x', businessCase: 'b', resources: 'r', deliverables: 'd', successMetric: 'm', successTarget: 't', acceptanceCriteria: 'a' };
+  const noRisk = await owner('POST', '/api/projects', { ...full, complete: false, departmentIds: [receiving.body.id] });
+  assert.equal(noRisk.status, 400);
+  assert.match(noRisk.body.error, /Risk Register: add at least one risk/);
+  const half = await owner('POST', '/api/projects', { ...full, complete: false, departmentIds: [receiving.body.id], risks: [{ title: 'Late', level: 'high', action: '' }] });
+  assert.match(half.body.error, /every risk needs a description and an action/);
+  const nobody = await owner('POST', '/api/projects', { ...full, complete: false, risks: [{ title: 'Late', level: 'high', action: 'Order early' }] });
+  assert.equal(nobody.status, 400);
+  assert.match(nobody.body.error, /will receive the outcome/);
+
+  const made = await owner('POST', '/api/projects', { ...base, departmentIds: [receiving.body.id], team: [{ userId: fyi.id, role: 'FYI' }, { userId: doer.id, role: 'Task assignee' }], risks: [{ title: 'Late supplier', level: 'high', action: 'Order early' }] });
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  const pid = made.body.project.id;
+  assert.deepEqual(made.body.project.departmentIds, [receiving.body.id]);
+  assert.deepEqual(made.body.risks.map((x: any) => [x.title, x.impact, x.mitigation, x.ownerId]), [['Late supplier', 'high', 'Order early', ids.pm]]);
+  assert.equal(made.body.members.find((m: any) => m.userId === fyi.id).role, 'FYI');
+  assert.equal(made.body.members.find((m: any) => m.userId === doer.id).role, 'Task assignee');
+
+  // Someone of the receiving department: sees it, not its money, and changes nothing.
+  const seen = await reader.c('GET', `/api/projects/${pid}`);
+  assert.equal(seen.status, 200);
+  assert.equal(seen.body.project.budget, null);
+  assert.equal((await reader.c('PATCH', `/api/projects/${pid}`, { name: 'Mine now' })).status, 403);
+  assert.equal((await reader.c('POST', `/api/projects/${pid}/risks`, { title: 'Not mine to raise' })).status, 403);
+  assert.ok((await reader.c('GET', '/api/projects')).body.some((p: any) => p.id === pid));
+  assert.equal((await outsider('GET', `/api/projects/${pid}`)).status, 404, 'another department does not');
+
+  // Told only if the notice opens: a task assignee with no task yet would get an error page.
+  const told = async (c: Call) => (await c('GET', '/api/notifications')).body.filter((n: any) => n.projectId === pid).map((n: any) => n.kind);
+  assert.ok((await told(fyi.c)).length > 0, 'the one kept informed is told');
+
+  // Every department: someone in any of them sees it. None again: they no longer do.
+  assert.equal((await owner('PATCH', `/api/projects/${pid}`, { allDepartments: true, departmentIds: [] })).status, 200);
+  assert.equal((await outsider('GET', `/api/projects/${pid}`)).status, 200);
+  assert.equal((await owner('PATCH', `/api/projects/${pid}`, { allDepartments: false, departmentIds: [] })).status, 200);
+  assert.equal((await outsider('GET', `/api/projects/${pid}`)).status, 404);
+  assert.equal((await reader.c('GET', `/api/projects/${pid}`)).status, 404);
+  assert.equal((await fyi.c('GET', `/api/projects/${pid}`)).status, 200, 'still on the team');
+
+  // Deleting a project and a department that receive one leaves nothing behind that stops it.
+  assert.equal((await owner('PATCH', `/api/projects/${pid}`, { departmentIds: [receiving.body.id] })).status, 200);
+  assert.equal((await owner('POST', `/api/projects/${pid}/delete`, { reason: 'Made by the beneficiary test' })).status, 200);
+});
+
+test('a session in use is put off, up to its limit, and an ended one is refused', async () => {
+  const c = client();
+  const u = await owner('POST', '/api/users', { email: 'sliding.test@swishhh.net', name: 'Sali Sliding', roleId: 'member' });
+  await activate(c, tokenOf('sliding.test@swishhh.net'));
+  const expiry = async () => (await testRun(`SELECT expires_at FROM sessions WHERE user_id = ${u.body.id}`))[0].expires_at as Date;
+  const age = (created: number, expires: number) => testRun(`UPDATE sessions SET created_at = DATEADD(day, ${-created}, SYSDATETIMEOFFSET()), expires_at = DATEADD(day, ${expires}, SYSDATETIMEOFFSET()) WHERE user_id = ${u.body.id}`);
+  const daysLeft = async () => Math.round((+(await expiry()) - Date.now()) / 86_400_000);
+
+  await age(10, 4); // used ten days after signing in
+  assert.equal((await c('GET', '/api/meta')).status, 200);
+  assert.equal(await daysLeft(), 14);
+  await age(25, 2); // near the limit: not past thirty days from sign-in
+  assert.equal((await c('GET', '/api/meta')).status, 200);
+  assert.equal(await daysLeft(), 5);
+  await age(31, -1);
+  assert.equal((await c('GET', '/api/meta')).status, 401);
 });
 
 // ---- First sign-in by email -------------------------------------------------------------------------
@@ -1097,7 +1220,7 @@ test('deleting a person: who may, what blocks it, and what it leaves behind', as
   // Owning a project, or heading a department, blocks it and says what to hand over.
   const owned = await owner('DELETE', `/api/users/${ids.pm}`);
   assert.equal(owned.status, 409, JSON.stringify(owned.body));
-  assert.match(owned.body.error, /owns \d+ project/);
+  assert.match(owned.body.error, /manages \d+ project/);
   const headed = await owner('DELETE', `/api/users/${ids.head}`);
   assert.equal(headed.status, 409);
   assert.match(headed.body.error, /heads 1 department/);
@@ -1185,7 +1308,7 @@ async function waitForMail(to: string, since: number, text: string): Promise<Mai
   assert.fail(`no mail to ${to} containing "${text}"`);
 }
 
-test('work given to someone is also emailed: a project owner, a task, and not to who switched it off', async () => {
+test('work given to someone is also emailed: a project manager, a task, and not to who switched it off', async () => {
   const meta = (await owner('GET', '/api/meta')).body;
   const mk = async (email: string, name: string) => {
     const u = await owner('POST', '/api/users', { email, name, roleId: 'member', departmentId: meta.departments[0].id });
@@ -1195,13 +1318,13 @@ test('work given to someone is also emailed: a project owner, a task, and not to
   const ownerId = await mk('mailowner.test@swishhh.net', 'Mona Mailowner');
   const workerId = await mk('mailworker.test@swishhh.net', 'Wael Mailworker');
 
-  // The project owner hears by email when a project is created with them as owner.
+  // The project manager hears by email when a project is created with them as its manager.
   let since = mails.length;
   const p = await owner('POST', '/api/projects', { name: 'Mail Alpha Programme', departmentId: meta.departments[0].id, managerId: ownerId, startDate: sun, endDate: addDays(sun, 40) });
   assert.equal(p.status, 201, JSON.stringify(p.body));
   const pid = p.body.project.id;
   const m1 = await waitForMail('mailowner.test@swishhh.net', since, 'Mail Alpha Programme');
-  assert.ok(mailText(m1.raw).includes('made you the owner of the project'), 'the email says what happened');
+  assert.ok(mailText(m1.raw).includes('made you the project manager of'), 'the email says what happened');
   assert.ok(await (async () => (await owner('GET', '/api/notifications')).status === 200)());
 
   // The owner gives a task to an employee: the employee is emailed.
@@ -1238,7 +1361,7 @@ test('work given to someone is also emailed: a project owner, a task, and not to
 
 test('a new project states every stage, with milestones optional, or it is not created; its plan has the five phases', async () => {
   const meta = (await owner('GET', '/api/meta')).body;
-  const base = { name: 'Phased project', departmentId: meta.departments[0].id, managerId: ids.pm, sponsor: 'Test Owner', startDate: sun, endDate: addDays(sun, 59) };
+  const base = { name: 'Phased project', departmentId: meta.departments[0].id, departmentIds: [ids.quiet], managerId: ids.pm, sponsor: 'Test Owner', startDate: sun, endDate: addDays(sun, 59) };
   const PHASES = ['Initiation', 'Planning', 'Execution', 'Monitoring & Control', 'Closure'];
 
   // Half-stated: refused, saying what each stage still lacks.
@@ -1674,7 +1797,7 @@ test('the transformation plan: capabilities, dimensions and plan projects, with 
   const byGiven = await pm('POST', '/api/projects', givenBody);
   assert.equal(byGiven.status, 201, JSON.stringify(byGiven.body));
   assert.equal(byGiven.body.project.managerId, ids.pm);
-  assert.equal((await assign(owner, ids.head)).status, 409, 'once started, its project has an owner');
+  assert.equal((await assign(owner, ids.head)).status, 409, 'once started, its project has a project manager');
 
   // A new version of the workbook updates the plan: new rows are added, existing ones take its values, nothing is lost.
   const ExcelJS = (await import('exceljs')).default;
@@ -1779,12 +1902,14 @@ test('a new project is saved as a draft, private to its author, and goes when th
   assert.equal((await head('POST', '/api/project-drafts', { name: ' ' })).status, 400, 'a name');
   assert.equal((await head('POST', '/api/project-drafts', { name: 'Bad', startDate: '31/12/2026' })).status, 400, 'a real date');
   const heard = (await member('GET', '/api/notifications')).body;
-  const saved = await head('POST', '/api/project-drafts', { name: 'Half a project', stage: { objective: 'Ask @Omar Member', nonsense: 'x' }, milestones: [{ name: 'Gate', date: '', phase: 'Planning' }], step: 2, code: 'PRJ-999' });
+  const saved = await head('POST', '/api/project-drafts', { name: 'Half a project', stage: { objective: 'Ask @Omar Member', nonsense: 'x' }, milestones: [{ name: 'Gate', date: '', phase: 'Planning' }], step: 2, code: 'PRJ-999', departmentIds: [ids.quiet], team: [{ userId: ids.member, role: 'FYI' }], risks: [{ title: 'Half a risk', level: 'high', action: '' }] });
   assert.equal(saved.status, 201, JSON.stringify(saved.body));
   const [mine] = await list(head);
   assert.equal(mine.id, saved.body.id);
   assert.deepEqual([mine.data.name, mine.data.step, mine.data.departmentId, mine.data.stage.objective], ['Half a project', 2, null, 'Ask @Omar Member']);
-  assert.deepEqual(mine.data.milestones, [{ name: 'Gate', date: '', phase: 'Planning' }]);
+  assert.ok(!('milestones' in mine.data), 'milestones are planned afterwards');
+  assert.deepEqual([mine.data.departmentIds, mine.data.allDepartments, mine.data.team], [[ids.quiet], false, [{ userId: ids.member, role: 'FYI' }]]);
+  assert.deepEqual(mine.data.risks, [{ title: 'Half a risk', level: 'high', action: '' }]);
   assert.ok(!('code' in mine.data) && !('nonsense' in mine.data.stage), 'unknown fields are dropped');
   assert.equal(await projects(), before, 'a draft is not a project');
   await new Promise((r) => setTimeout(r, 300));
@@ -2496,6 +2621,11 @@ test('the weekly stand-up list is for project managers and the PMO, not team mem
   assert.equal((await owner('GET', `/api/updates?week=${week}`)).status, 200);
   assert.equal((await pm('GET', `/api/updates?week=${week}`)).status, 200);
   assert.equal((await member('GET', `/api/updates?week=${week}`)).status, 403);
+  // The last status of each project per quarter, one row each, for the projects the person sees.
+  const reported = await owner('GET', '/api/updates/health');
+  assert.equal(reported.status, 200, JSON.stringify(reported.body));
+  assert.ok(reported.body.every((r: any) => /^\d{4}-\d{2}-\d{2}$/.test(r.week) && r.projectId && r.health), 'project, week and status');
+  assert.ok((await member('GET', '/api/updates/health')).body.length <= reported.body.length);
 });
 
 test('a team member finds only their own milestones in search, and is reminded of their milestones due soon', async () => {
@@ -2563,6 +2693,10 @@ test('work across departments: asked of the other department, decided by its hea
   assert.equal((await owner('POST', `/api/owner-requests/${nw.body.id}/decide`, { decision: 'approve' })).status, 200);
   const made = (await owner('GET', '/api/meta')).body.users.find((u: any) => u.email === email);
   assert.ok(made && made.setupEmailed === false, 'account made, setup email held');
+  assert.equal(made.companyRoleId, null);
+  assert.deepEqual(made.roleIds, ['member'], 'a team member to begin with, like any account added with no role chosen');
+  const theirTeam = (await owner('GET', `/api/projects/${mk.body.project.id}`)).body.members;
+  assert.equal(theirTeam.find((m: any) => m.userId === made.id)?.role, 'Task assignee', 'given work, so on the team');
   assert.equal((await plan()).find((t: any) => t.id === ms('Ask new')).assigneeId, made.id);
   // Anyone may join the team (no work is given by joining).
   const team = await pm('PUT', `/api/projects/${mk.body.project.id}/members`, { members: [{ userId: ids.pm, role: 'Project manager' }, { userId: other.body.id, role: 'Member' }] });
@@ -2797,4 +2931,326 @@ test('an unused department can be deleted; one with projects or people says what
   assert.match(refused.body.error, /Move them to another department first/);
   assert.equal((await owner('DELETE', `/api/departments/${made.body.id}`)).status, 200);
   assert.ok(!(await owner('GET', '/api/meta')).body.departments.some((d: any) => d.id === made.body.id), 'gone');
+});
+
+// ---- Roles: a company role (one) and system roles (several), apart ------------------------------------------
+
+const twoHats = client();
+test('a person holds one company role and several system roles: both show, and they may do what all allow together', async () => {
+  const meta = (await owner('GET', '/api/meta')).body;
+  const kind = (id: string) => meta.roles.find((r: any) => r.id === id)?.kind;
+  assert.equal(kind('dept_head'), 'company');
+  assert.equal(kind('company_owner'), 'company');
+  assert.equal(kind('executive'), 'company');
+  assert.equal(kind('admin'), 'system');
+  assert.equal(kind('pm'), 'system');
+  assert.equal(kind('program_manager'), 'system', 'program manager is a system role of its own');
+  assert.equal(kind('member'), 'system');
+  // Accounts from before the two fields: the one role they had is where it belongs.
+  const before = (id: number) => meta.users.find((u: any) => u.id === id);
+  assert.equal(before(ids.head).companyRoleId, 'dept_head');
+  assert.deepEqual(before(ids.head).roleIds, []);
+  assert.equal(before(ids.pm).companyRoleId, null);
+  assert.deepEqual(before(ids.pm).roleIds, ['pm']);
+  assert.ok(meta.users.find((u: any) => u.owner).roleIds.includes('admin'), 'the owner always holds PMO admin');
+
+  // A department head who is also a project manager: one company role, two system roles. No department here, so
+  // nothing about who heads which department changes.
+  const email = 'twohats.test@swishhh.net';
+  const made = await owner('POST', '/api/users', { email, name: 'Alia Twohats', companyRoleId: 'dept_head', roleIds: ['pm', 'member'] });
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  assert.equal(made.body.companyRoleId, 'dept_head');
+  assert.deepEqual([...made.body.roleIds].sort(), ['member', 'pm']);
+  ids.twoHats = made.body.id;
+  await activate(twoHats, tokenOf(email));
+  // In the list of people they are under both: neither role hides the other.
+  const listed = (await owner('GET', '/api/meta')).body.users.find((u: any) => u.id === ids.twoHats);
+  assert.equal(listed.companyRoleId, 'dept_head');
+  assert.ok(listed.roleIds.includes('pm') && listed.roleIds.includes('member'));
+  // What they may do is what all their roles allow together.
+  const mine = (await twoHats('GET', '/api/meta')).body;
+  assert.equal(mine.me.companyRoleId, 'dept_head');
+  assert.ok(mine.permissions.includes('projects.create'), 'from the company role (department head)');
+  assert.ok(mine.permissions.includes('projects.start_plan'), 'from the system role (project manager)');
+
+  // Each role in the field of its kind, and never nobody's role at all.
+  const url = `/api/users/${ids.twoHats}`;
+  assert.equal((await owner('PATCH', url, { roleIds: ['dept_head'] })).status, 400, 'a company role is not ticked among the system roles');
+  assert.equal((await owner('PATCH', url, { companyRoleId: 'pm' })).status, 400, 'a system role is not a company role');
+  assert.equal((await owner('PATCH', url, { roleIds: ['no-such-role'] })).status, 400);
+  assert.equal((await owner('PATCH', url, { companyRoleId: null, roleIds: [] })).status, 400, 'someone with no role could do nothing');
+  assert.equal((await owner('POST', '/api/users', { email: 'norole.test@swishhh.net', name: 'No Role', companyRoleId: null, roleIds: [] })).status, 400);
+
+  // Changing one field leaves the other as it was.
+  const noCompany = await owner('PATCH', url, { companyRoleId: null });
+  assert.equal(noCompany.status, 200, JSON.stringify(noCompany.body));
+  assert.equal(noCompany.body.companyRoleId, null);
+  assert.deepEqual([...noCompany.body.roleIds].sort(), ['member', 'pm']);
+  const less = (await twoHats('GET', '/api/meta')).body.permissions;
+  assert.equal(less.includes('projects.create'), false, 'gone with the company role');
+  assert.ok(less.includes('projects.start_plan'), 'the system roles are untouched');
+  const back = await owner('PATCH', url, { companyRoleId: 'dept_head', roleIds: ['pm'] });
+  assert.equal(back.status, 200, JSON.stringify(back.body));
+  assert.equal(back.body.companyRoleId, 'dept_head');
+  assert.deepEqual(back.body.roleIds, ['pm']);
+  // Nobody changes their own roles, and only those who manage accounts change anyone's.
+  const selfAdmin = client();
+  const selfEmail = 'own.roles.test@swishhh.net';
+  const selfMade = await owner('POST', '/api/users', { email: selfEmail, name: 'Paula Ownroles', roleIds: ['admin'] });
+  assert.equal(selfMade.status, 201, JSON.stringify(selfMade.body));
+  await activate(selfAdmin, tokenOf(selfEmail));
+  assert.equal((await selfAdmin('PATCH', `/api/users/${selfMade.body.id}`, { roleIds: ['admin', 'pm'] })).status, 400, 'not your own roles');
+  assert.equal((await selfAdmin('PATCH', `/api/users/${selfMade.body.id}`, { companyRoleId: 'executive' })).status, 400, 'nor your own company role');
+  assert.equal((await selfAdmin('PATCH', `/api/users/${selfMade.body.id}`, { title: 'PMO' })).status, 200, 'the rest of your own account is yours');
+  assert.equal((await twoHats('PATCH', url, { roleIds: ['admin'] })).status, 403);
+  // The owner apart: nobody else may change the owner, so the owner sets their own position and further roles.
+  // PMO admin stays theirs whatever they send.
+  const me = (await owner('GET', '/api/meta')).body.me;
+  assert.equal((await selfAdmin('PATCH', `/api/users/${me.id}`, { companyRoleId: 'executive' })).status, 403, 'only the owner changes the owner');
+  const mine2 = await owner('PATCH', `/api/users/${me.id}`, { companyRoleId: 'executive', roleIds: [...me.roleIds, 'pm'] });
+  assert.equal(mine2.status, 200, JSON.stringify(mine2.body));
+  assert.equal(mine2.body.companyRoleId, 'executive', 'the owner has a position in the company too');
+  assert.deepEqual([...mine2.body.roleIds].sort(), [...new Set([...me.roleIds, 'pm'])].sort());
+  assert.equal((await owner('PATCH', `/api/users/${me.id}`, { roleIds: ['pm'] })).status, 400, 'and the owner always keeps PMO admin');
+  const asBefore = await owner('PATCH', `/api/users/${me.id}`, { companyRoleId: me.companyRoleId, roleIds: me.roleIds });
+  assert.equal(asBefore.status, 200, JSON.stringify(asBefore.body));
+  assert.equal(asBefore.body.companyRoleId, me.companyRoleId);
+  assert.deepEqual([...asBefore.body.roleIds].sort(), [...me.roleIds].sort());
+});
+
+test('a role is a company role or a system role; changing its kind moves the people on it and loses nothing', async () => {
+  const made = await owner('POST', '/api/roles', { name: 'Chairman Test', nameAr: 'رئيس مجلس الإدارة', kind: 'company', permissions: ['projects.view_all', 'report.view'] });
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  assert.equal(made.body.kind, 'company');
+  const rid = made.body.id;
+  assert.equal((await owner('POST', '/api/roles', { name: 'Neither', kind: 'other', permissions: [] })).status, 400);
+  const plain = await owner('POST', '/api/roles', { name: 'Plain Test Role', permissions: [] });
+  assert.equal(plain.body.kind, 'system', 'a system role unless said otherwise');
+  assert.equal((await owner('DELETE', `/api/roles/${plain.body.id}`)).status, 200);
+
+  // Given as a company role, beside the system role the person already has.
+  const url = `/api/users/${ids.outsider}`;
+  const set = await owner('PATCH', url, { companyRoleId: rid });
+  assert.equal(set.status, 200, JSON.stringify(set.body));
+  assert.equal(set.body.companyRoleId, rid);
+  assert.deepEqual(set.body.roleIds, ['member']);
+  assert.ok((await outsider('GET', '/api/meta')).body.permissions.includes('projects.view_all'), 'the company role counts');
+  const find = async () => (await owner('GET', '/api/meta')).body.users.find((u: any) => u.id === ids.outsider);
+
+  // Made a system role, it moves among their system roles.
+  const toSystem = await owner('PATCH', `/api/roles/${rid}`, { kind: 'system' });
+  assert.equal(toSystem.status, 200, JSON.stringify(toSystem.body));
+  assert.equal(toSystem.body.kind, 'system');
+  let u = await find();
+  assert.equal(u.companyRoleId, null);
+  assert.deepEqual([...u.roleIds].sort(), ['member', rid].sort());
+  assert.ok((await outsider('GET', '/api/meta')).body.permissions.includes('projects.view_all'), 'nothing is lost');
+
+  // Back to a company role: refused while one of its people already has another company role.
+  assert.equal((await owner('PATCH', url, { companyRoleId: 'executive' })).status, 200);
+  const clash = await owner('PATCH', `/api/roles/${rid}`, { kind: 'company' });
+  assert.equal(clash.status, 400, JSON.stringify(clash.body));
+  assert.equal((await owner('PATCH', url, { companyRoleId: null })).status, 200);
+  assert.equal((await owner('PATCH', `/api/roles/${rid}`, { kind: 'company' })).status, 200);
+  u = await find();
+  assert.equal(u.companyRoleId, rid);
+  assert.deepEqual(u.roleIds, ['member']);
+  assert.equal((await owner('PATCH', '/api/roles/admin', { kind: 'company' })).status, 400, 'PMO admin stays as it is');
+
+  // A role someone holds is not deleted, whichever field it is in.
+  assert.equal((await owner('DELETE', `/api/roles/${rid}`)).status, 400);
+  assert.equal((await owner('PATCH', url, { companyRoleId: null })).status, 200);
+  assert.equal((await owner('DELETE', `/api/roles/${rid}`)).status, 200);
+  assert.deepEqual((await find()).roleIds, ['member']);
+});
+
+test('on a project a person is a team member, a task assignee or FYI, whatever their role in the company', async () => {
+  const mk = await owner('POST', '/api/projects', { name: 'Roles on a project', departmentId: ids.deptA, managerId: ids.pm, startDate: sun, endDate: addDays(sun, 30) });
+  assert.equal(mk.status, 201, JSON.stringify(mk.body));
+  const pid = mk.body.project.id;
+  const put = (members: object[]) => pm('PUT', `/api/projects/${pid}/members`, { members: [{ userId: ids.pm, role: 'Project manager' }, ...members] });
+  const roleOf = (r: any, uid: number) => r.body.members.find((m: any) => m.userId === uid)?.role;
+
+  // The project manager says what each person is on this project. Nothing said: a team member.
+  const team = await put([{ userId: ids.member, role: 'Task assignee' }, { userId: ids.outsider, role: 'FYI' }, { userId: ids.twoHats }]);
+  assert.equal(team.status, 200, JSON.stringify(team.body));
+  assert.equal(roleOf(team, ids.pm), 'Project manager');
+  assert.equal(roleOf(team, ids.member), 'Task assignee');
+  assert.equal(roleOf(team, ids.outsider), 'FYI');
+  assert.equal(roleOf(team, ids.twoHats), 'Team member', 'a department head in the company, a team member here');
+  const stored = async (project: number, uid: number) => (await testRun(`SELECT role FROM project_members WHERE project_id = ${project} AND user_id = ${uid}`))[0].role;
+  assert.equal(await stored(pid, ids.member), 'Member', 'a task assignee is written as before, so an older version reads the team the same way');
+  assert.equal(await stored(pid, ids.outsider), 'FYI');
+  assert.equal((await put([{ userId: ids.member, role: 'Project owner' }])).status, 400, 'not a role of the list');
+  assert.equal((await put([{ userId: ids.member, role: 'Project manager' }])).status, 400, 'only the one who runs it is its project manager');
+  assert.equal(roleOf(await put([{ userId: ids.member, role: 'Member' }, { userId: ids.outsider, role: 'FYI' }, { userId: ids.twoHats, role: 'Team member' }]), ids.member), 'Task assignee', 'the name it had before');
+
+  // FYI: sees the project, changes nothing in it.
+  assert.equal((await outsider('GET', `/api/projects/${pid}`)).status, 200, 'added for information: they see it');
+  assert.equal((await outsider('POST', `/api/projects/${pid}/risks`, { title: 'Not mine to raise' })).status, 403, 'and change nothing');
+  // A team member takes part.
+  assert.equal((await twoHats('GET', `/api/projects/${pid}`)).status, 200);
+  assert.equal((await twoHats('POST', `/api/projects/${pid}/risks`, { title: 'Raised by the team' })).status, 201);
+  // A task assignee sees it once a task is theirs.
+  assert.equal((await member('GET', `/api/projects/${pid}`)).status, 404, 'nothing given to them yet');
+  const task = await pm('POST', `/api/projects/${pid}/tasks`, { kind: 'milestone', name: 'Given to the assignee', startDate: addDays(sun, 7), assigneeId: ids.member });
+  assert.equal(task.status, 201, JSON.stringify(task.body));
+  assert.equal((await member('GET', `/api/projects/${pid}`)).status, 200, 'now that a task is theirs');
+  // Someone given a task without being on the team joins it as a task assignee.
+  const fresh = await owner('POST', '/api/projects', { name: 'Roles on a project 2', departmentId: ids.deptA, managerId: ids.pm, startDate: sun, endDate: addDays(sun, 30) });
+  assert.equal(fresh.status, 201, JSON.stringify(fresh.body));
+  const given = await pm('POST', `/api/projects/${fresh.body.project.id}/tasks`, { kind: 'milestone', name: 'One task', startDate: addDays(sun, 7), assigneeId: ids.member });
+  assert.equal(given.status, 201, JSON.stringify(given.body));
+  assert.equal(given.body.members.find((m: any) => m.userId === ids.member)?.role, 'Task assignee', 'the answer says who is on the team now');
+  const after = await pm('GET', `/api/projects/${fresh.body.project.id}`);
+  assert.equal(after.body.members.find((m: any) => m.userId === ids.member)?.role, 'Task assignee');
+  assert.equal(await stored(fresh.body.project.id, ids.member), 'Member');
+});
+
+test('two roles lose nothing: a head who is also a project manager starts a plan project, and a former manager stays on the team', async () => {
+  const email = 'both.test@swishhh.net';
+  const made = await owner('POST', '/api/users', { email, name: 'Both Roles', companyRoleId: 'dept_head', roleIds: ['pm'] });
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  const both = client();
+  await activate(both, tokenOf(email));
+  const wasHead = (await owner('GET', '/api/meta')).body.departments.find((d: any) => d.id === ids.deptB).headUserId;
+  assert.equal((await owner('PATCH', `/api/departments/${ids.deptB}`, { headUserId: made.body.id })).status, 200);
+  const free = (await both('GET', '/api/transformation/open')).body[0];
+  assert.ok(free, 'a plan project not started yet is offered');
+  // No project of theirs sits under it, so their department head role alone does not reach it: the project manager
+  // role does, and they run it.
+  const r = await both('POST', '/api/projects', { name: free.name, initiativeId: free.id, departmentId: ids.deptB, sponsor: 'Sponsor', startDate: sun, endDate: addDays(sun, 30) });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  assert.equal(r.body.project.managerId, made.body.id);
+  assert.equal(r.body.project.initiativeId, free.id);
+
+  // Another project manager takes over: the former one stays as a team member, and the team still saves.
+  const pid = r.body.project.id;
+  const moved = await owner('PATCH', `/api/projects/${pid}`, { managerId: ids.pm });
+  assert.equal(moved.status, 200, JSON.stringify(moved.body));
+  const team = (await owner('GET', `/api/projects/${pid}`)).body.members;
+  assert.equal(team.find((m: any) => m.userId === made.body.id)?.role, 'Team member');
+  assert.equal(team.find((m: any) => m.userId === ids.pm)?.role, 'Project manager');
+  const again = await pm('PUT', `/api/projects/${pid}/members`, { members: team });
+  assert.equal(again.status, 200, JSON.stringify(again.body));
+  assert.equal((await owner('PATCH', `/api/departments/${ids.deptB}`, { headUserId: wasHead })).status, 200);
+});
+
+test('what an older version of the application wrote is taken up at the next start, and nothing else moves', async () => {
+  const add = async (email: string, roles: object) => {
+    const r = await owner('POST', '/api/users', { email, name: email.split('@')[0], departmentId: ids.deptA, ...roles });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    return r.body.id as number;
+  };
+  const demoted = await add('older.demoted@swishhh.net', { roleIds: ['admin', 'pm'] });
+  const moved = await add('older.moved@swishhh.net', { companyRoleId: 'executive', roleIds: ['pm'] });
+  await add('older.kept@swishhh.net', { companyRoleId: 'executive', roleIds: ['pm', 'member'] });
+  // The version before knows one role per person, users.role_id: it takes PMO admin from one, gives another a
+  // different role, and adds an account.
+  await testRun(`UPDATE users SET role_id = N'pm' WHERE id = ${demoted};
+    UPDATE users SET role_id = N'member' WHERE id = ${moved};
+    INSERT INTO users (email, name, role_id, must_set_password) VALUES (N'older.added@swishhh.net', N'Added By An Older Version', N'dept_head', 1)`);
+  const snapshot = () =>
+    testRun(`SELECT u.email, u.role_id, u.company_role_id,
+        (SELECT STRING_AGG(CAST(x.role_id AS NVARCHAR(MAX)), ',') WITHIN GROUP (ORDER BY x.role_id) FROM user_roles x WHERE x.user_id = u.id) AS roles
+      FROM users u ORDER BY u.id`);
+  const theirs = ['older.demoted@swishhh.net', 'older.moved@swishhh.net', 'older.added@swishhh.net'];
+  const before = await snapshot();
+
+  const out = await startAgain();
+  assert.match(out, /Roles: 3 account/, 'the three, and no account this version wrote itself');
+
+  const now = await snapshot();
+  const roles = (email: string) => {
+    const r = now.find((u) => u.email === email);
+    return [r.company_role_id, r.roles, r.role_id];
+  };
+  assert.deepEqual(roles('older.demoted@swishhh.net'), [null, 'pm', 'pm'], 'the PMO admin who was demoted is no longer one');
+  assert.deepEqual(roles('older.moved@swishhh.net'), [null, 'member', 'member']);
+  assert.deepEqual(roles('older.added@swishhh.net'), ['dept_head', null, 'dept_head']);
+  const others = (list: any[]) => list.filter((u) => !theirs.includes(u.email));
+  assert.deepEqual(others(now), others(before), 'everyone else keeps every role');
+  const added = (await owner('GET', '/api/meta')).body.users.find((u: any) => u.email === 'older.added@swishhh.net');
+  assert.equal(added.companyRoleId, 'dept_head');
+  // An older version deletes an account with a trigger that does not know user_roles: the key takes the roles along.
+  assert.equal((await testRun(`SELECT delete_referential_action_desc AS a FROM sys.foreign_keys WHERE name = N'fk_user_roles_user'`))[0].a, 'CASCADE');
+});
+
+// ---- Photos -----------------------------------------------------------------------------------------
+
+test('a person puts their own photo, their colleagues see it, and they can take it off', async () => {
+  const jpeg = (size: number) => 'data:image/jpeg;base64,' + Buffer.concat([Buffer.from('ffd8ffe0', 'hex'), randomBytes(size)]).toString('base64');
+  const mine = async (c: Call) => (await c('GET', '/api/meta')).body.me as { id: number; photo: number | null };
+  const me = await mine(pm);
+  assert.equal(me.photo, null);
+
+  for (const image of [undefined, 'data:image/jpeg;base64,' + Buffer.from('<svg onload=alert(1)>').toString('base64'), jpeg(500_000), 'https://example.com/a.jpg'])
+    assert.equal((await pm('POST', '/api/me/photo', { image })).status, 400);
+  assert.equal((await pm('GET', `/api/users/${me.id}/photo`)).status, 404);
+
+  assert.equal((await pm('POST', '/api/me/photo', { image: jpeg(2000) })).status, 200);
+  const first = (await mine(pm)).photo!;
+  assert.ok(first, 'meta says there is a photo');
+  const seen = await owner('GET', `/api/users/${me.id}/photo?v=${first}`);
+  assert.equal(seen.status, 200);
+  assert.equal(seen.headers.get('content-type'), 'image/jpeg');
+  assert.match(seen.headers.get('cache-control') ?? '', /^private, max-age/);
+  assert.equal((await client()('GET', `/api/users/${me.id}/photo`)).status, 401, 'not for someone signed out');
+  assert.equal((await owner('GET', '/api/meta')).body.users.find((u: any) => u.id === me.id).photo, first);
+
+  // A new one replaces the old: one row each, and its address changes.
+  assert.equal((await pm('POST', '/api/me/photo', { image: jpeg(150_000) })).status, 200);
+  assert.notEqual((await mine(pm)).photo, first);
+  assert.equal(Number((await testRun(`SELECT MAX(DATALENGTH(image)) AS bytes FROM user_photos`))[0].bytes), 150_004);
+
+  // While viewing as someone else, nothing of theirs is changed.
+  assert.equal((await owner('POST', '/api/view-as', { userId: me.id })).status, 200);
+  assert.equal((await owner('DELETE', '/api/me/photo')).status, 423);
+  assert.equal((await owner('POST', '/api/view-as/exit')).status, 200);
+
+  assert.equal((await pm('DELETE', '/api/me/photo')).status, 200);
+  assert.equal((await mine(pm)).photo, null);
+  assert.equal((await owner('GET', `/api/users/${me.id}/photo`)).status, 404);
+
+  // Two left in place, big enough to travel in pieces, for the backup below.
+  assert.equal((await pm('POST', '/api/me/photo', { image: jpeg(150_000) })).status, 200);
+  assert.equal((await owner('POST', '/api/me/photo', { image: jpeg(150_000) })).status, 200);
+});
+
+// ---- The backup ------------------------------------------------------------------------------------
+// Last in the file: restoring replaces every row, and signs everyone out.
+
+/** Every row of every table as text, so two states of the database can be compared. A backup leaves sign-ins out. */
+async function everyRow(): Promise<Record<string, string[]>> {
+  const names = (await testRun(`SELECT name FROM sys.tables WHERE SCHEMA_NAME(schema_id) = 'dbo' AND name <> 'sessions' ORDER BY name`)).map((r) => r.name as string);
+  const noSecrets = ['password_hash', 'must_set_password', 'invite_token_hash', 'invite_expires_at', 'temp_password', 'temp_password_expires_at', 'temp_password_sent_at'];
+  const out: Record<string, string[]> = {};
+  for (const t of names) {
+    const rows = await testRun(`SELECT * FROM [${t}]`);
+    out[t] = rows.map((r) => JSON.stringify(t === 'users' ? Object.fromEntries(Object.entries(r).filter(([k]) => !noSecrets.includes(k))) : r)).sort();
+  }
+  return out;
+}
+
+test('a backup restores every row it holds, stored JSON included', async () => {
+  // Something in each kind of stored JSON, the Arabic included.
+  assert.equal((await owner('POST', '/api/me/tour-done', { page: 'home' })).status, 200);
+  assert.equal((await owner('POST', '/api/project-drafts', { name: 'محفوظ في النسخة', departmentIds: [ids.quiet], team: [{ userId: ids.pm, role: 'FYI' }] })).status, 201);
+  await testRun(`IF NOT EXISTS (SELECT 1 FROM email_actions)
+    INSERT INTO email_actions (user_id, summary, request) VALUES (${ids.pm}, N'تغيير', N'{"method":"PATCH","body":{"name":"اسم"}}')`);
+
+  const before = await everyRow();
+  for (const t of ['users', 'roles', 'activity', 'notifications', 'email_actions', 'project_drafts', 'project_departments', 'change_requests', 'user_photos']) assert.ok(before[t].length, `${t} has rows to restore`);
+  const backup = await owner('GET', '/api/backup');
+  assert.equal(backup.status, 200);
+
+  await testRun(`UPDATE users SET tours_seen = N'[]'; DELETE FROM project_drafts; DELETE FROM project_departments;`);
+  assert.equal((backup.body as string).match(/INSERT INTO \[dbo\]\.\[user_photos\]/g)?.length, 2, 'photos travel in pieces');
+
+  await testRun(backup.body as string);
+
+  const after = await everyRow();
+  assert.deepEqual(Object.keys(after), Object.keys(before));
+  for (const t of Object.keys(before)) assert.deepEqual(after[t], before[t], `${t} is as it was`);
+  assert.equal((await owner('GET', '/api/meta')).status, 401, 'sign-ins are not in the file');
 });

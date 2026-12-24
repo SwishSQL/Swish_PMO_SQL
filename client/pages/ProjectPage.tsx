@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { TEAM_ROLES } from '../../shared/types';
+import { DEFAULT_TEAM_ROLE, PROJECT_ROLES, READ_ONLY_TEAM_ROLE, TASK_ONLY_ROLES, TEAM_ROLES } from '../../shared/types';
 import { teamRoleLabel } from '../lib/format';
 import { AllDoneDialog, ClosureDocsPanel, openMilestonesOf } from '../components/ClosureDocs';
-import { CaretRight, FileXls, PencilSimple, Plus, Trash, Archive, WarningCircle, CalendarCheck } from '@phosphor-icons/react';
+import { CaretRight, FileXls, PencilSimple, Plus, Trash, Archive, WarningCircle, CalendarCheck, Eye, ListChecks, UsersThree } from '@phosphor-icons/react';
 import type {
   Health,
   Level,
@@ -32,7 +32,8 @@ import { ProjectFiles } from '../components/ProjectFiles';
 import type { PlanState } from '../components/Gantt';
 import { TaskPanel } from '../components/TaskPanel';
 import { ConfirmDone } from '../components/ConfirmDone';
-import { STAGE_FIELDS } from '../../shared/stageRequirements';
+import { RISK_PLAN_FIELD, STAGE_FIELDS } from '../../shared/stageRequirements';
+import { DepartmentsPicker } from '../components/DepartmentsPicker';
 import { DeleteProject } from '../components/DeleteProject';
 import { ReasonDialog } from '../components/ReasonDialog';
 import { UpdateDialog } from '../components/UpdateDialog';
@@ -61,7 +62,7 @@ import { AiPmBar } from '../components/AiPm';
 import { LearnMore } from '../components/Tour';
 import { SearchSelect } from '../components/SearchSelect';
 
-type Plan = PlanState & { project: { startDate: string; endDate: string; progress: number } };
+type Plan = PlanState & { members?: ProjectDetail['members']; project: { startDate: string; endDate: string; progress: number } };
 
 const TABS = ['plan', 'updates', 'meetings', 'risks', 'changes', 'team', 'details', 'activity'] as const;
 
@@ -87,6 +88,7 @@ export function ProjectPage({ id, tab }: { id: number; tab: string }) {
               ...d,
               tasks: plan.tasks,
               dependencies: plan.dependencies,
+              members: plan.members ?? d.members,
               project: { ...d.project, ...plan.project },
             }
           : d,
@@ -150,9 +152,12 @@ export function ProjectPage({ id, tab }: { id: number; tab: string }) {
   const { project, tasks, dependencies } = data;
   const me = meta.me;
   void me;
+  // Someone added for information only (FYI) reads the project and changes nothing, unless a task is theirs. Same
+  // rule as the server: a task they own or co-own works here for anyone, a cancelled one does not count.
+  const holdsATask = tasks.some((x) => x.status !== 'cancelled' && isMine(x, me));
   const canEdit = canEditProject(
     project.managerId,
-    data.members.map((m) => m.userId),
+    [...data.members.filter((m) => m.role !== READ_ONLY_TEAM_ROLE).map((m) => m.userId), ...(holdsATask ? [me.id] : [])],
     project.departmentId,
   );
   // Same rules as the server: the manager or the PMO decide about the project itself,
@@ -338,7 +343,7 @@ export function ProjectPage({ id, tab }: { id: number; tab: string }) {
   return (
     <>
       <nav className="crumbs" aria-label="Breadcrumb">
-        <a href="#/portfolio">{t('portfolio')}</a>
+        <a href="#/portfolio">{t('groupHome')}</a>
         <CaretRight size={12} style={{ transform: lang === 'ar' ? 'scaleX(-1)' : undefined }} aria-hidden />
         <span>
           <span className="swatch" style={{ background: color, display: 'inline-block', marginInlineEnd: 6, verticalAlign: '-1px' }} />
@@ -412,6 +417,7 @@ export function ProjectPage({ id, tab }: { id: number; tab: string }) {
               <span className="num">{project.progress}%</span>
               <Meter value={project.progress} expected={project.startDate <= today ? expected : undefined} />
             </span>
+            <span className="how">{t('how_project')}</span>
           </div>
           <div className="fact">
             <span>{t('priority')}</span>
@@ -1102,14 +1108,41 @@ function TeamTab({ detail, canEdit, onSaved }: { detail: ProjectDetail; canEdit:
   const { t, lang } = useT();
   const { meta, user, can } = useApp();
   const toast = useToast();
-  const [members, setMembers] = useState(detail.members);
+  // The role as it is offered: a team member, a task assignee or FYI. A role given before these three stays as it is.
+  const roleOf = (role: string) => (role === 'Member' ? 'Task assignee' : (TEAM_ROLES as readonly string[]).includes(role) && role !== 'Project manager' ? role : DEFAULT_TEAM_ROLE);
+  // The manager first, then the team members, the task assignees and those kept informed, by name within each.
+  const inOrder = (list: ProjectDetail['members'], managerId = detail.project.managerId) => {
+    const rank = (m: ProjectDetail['members'][number]) => (m.userId === managerId ? -1 : (TEAM_ROLES as readonly string[]).indexOf(roleOf(m.role)));
+    const name = (m: ProjectDetail['members'][number]) => user(m.userId)?.name ?? '';
+    return [...list].sort((a, b) => rank(a) - rank(b) || name(a).localeCompare(name(b)) || a.userId - b.userId);
+  };
+  // The rows stay where they are while the team is edited (a row does not jump when its role changes, and a person
+  // added goes last); saving puts them in order again.
+  const [members, setMembers] = useState(() => inOrder(detail.members));
   const [adding, setAdding] = useState<number | ''>('');
-  const dirty = JSON.stringify(members) !== JSON.stringify(detail.members);
-  const taskCount = (uid: number) => detail.tasks.filter((x) => x.assigneeId === uid && x.kind !== 'summary' && x.status !== 'cancelled').length;
+  // What the person being added will be on this project: chosen here, whatever their role in the company.
+  const [addingAs, setAddingAs] = useState<string>(DEFAULT_TEAM_ROLE);
+  // Who is on the team and as what, whatever the order of the rows.
+  const asSaved = (list: ProjectDetail['members']) => JSON.stringify(list.map((m) => [m.userId, m.role] as const).sort((a, b) => a[0] - b[0]));
+  const dirty = asSaved(members) !== asSaved(detail.members);
+  const roleKey = [
+    { role: 'Team member', icon: UsersThree, help: t('tm_help_member') },
+    { role: 'Task assignee', icon: ListChecks, help: t('tm_help_assignee') },
+    { role: 'FYI', icon: Eye, help: t('tm_help_fyi') },
+  ] as const;
+  // Theirs as owner or co-owner: what the server counts when it says who sees and works on the project.
+  const taskCount = (uid: number) => {
+    const who = user(uid);
+    return detail.tasks.filter((x) => x.kind !== 'summary' && x.status !== 'cancelled' && (x.assigneeId === uid || (who && isMine(x, who)))).length;
+  };
 
   const save = async () => {
     try {
-      onSaved(await api.put<ProjectDetail>(`/api/projects/${detail.project.id}/members`, { members }));
+      // Each row is sent as it is shown: the manager as the manager, everyone else in a role that can be picked.
+      const sent = members.map((m) => ({ userId: m.userId, role: m.userId === detail.project.managerId ? 'Project manager' : roleOf(m.role) }));
+      const saved = await api.put<ProjectDetail>(`/api/projects/${detail.project.id}/members`, { members: sent });
+      onSaved(saved);
+      setMembers(inOrder(saved.members, saved.project.managerId));
       toast(t('saved'));
     } catch (e) {
       toast((e as Error).message, 'bad');
@@ -1118,12 +1151,29 @@ function TeamTab({ detail, canEdit, onSaved }: { detail: ProjectDetail; canEdit:
 
   return (
     <div className="panel">
+      <div className="team-key">
+        <p className="team-key-intro">
+          <strong>{t('tm_rolesTitle')}</strong>
+          <span>{t('tm_rolesIntro')}</span>
+        </p>
+        <ul>
+          {roleKey.map((k) => (
+            <li key={k.role}>
+              <k.icon size={18} aria-hidden />
+              <span>
+                <strong>{teamRoleLabel(k.role, lang)}</strong>
+                <small>{k.help}</small>
+              </span>
+            </li>
+          ))}
+        </ul>
+      </div>
       <div className="table-wrap">
-        <table className="table">
+        <table className="table team-table">
           <thead>
             <tr>
               <th>{t('member')}</th>
-              <th>{t('role')}</th>
+              <th>{t('tm_addAs')}</th>
               <th className="num">{t('plan')}</th>
               <th />
             </tr>
@@ -1137,28 +1187,34 @@ function TeamTab({ detail, canEdit, onSaved }: { detail: ProjectDetail; canEdit:
                 <td>
                   {canEdit && m.userId !== detail.project.managerId ? (
                     <select
-                      className="select"
-                      style={{ maxWidth: 240 }}
-                      value={(TEAM_ROLES as readonly string[]).includes(m.role) && m.role !== 'Project manager' ? m.role : 'Member'}
-                      aria-label={t('role')}
+                      className="select team-role-select"
+                      value={roleOf(m.role)}
+                      aria-label={t('tm_addAs')}
                       onChange={(e) => setMembers(members.map((x, j) => (j === i ? { ...x, role: e.target.value } : x)))}
                     >
-                      {TEAM_ROLES.filter((r) => r !== 'Project manager').map((r) => (
+                      {[...PROJECT_ROLES, ...(PROJECT_ROLES as readonly string[]).includes(roleOf(m.role)) ? [] : [roleOf(m.role)]].map((r) => (
                         <option key={r} value={r}>
                           {teamRoleLabel(r, lang)}
                         </option>
                       ))}
                     </select>
                   ) : (
-                    teamRoleLabel(m.userId === detail.project.managerId ? 'Project manager' : m.role, lang)
+                    <span className="team-role" data-role={m.userId === detail.project.managerId ? 'manager' : undefined}>
+                      {teamRoleLabel(m.userId === detail.project.managerId ? 'Project manager' : roleOf(m.role), lang)}
+                    </span>
+                  )}
+                  {m.userId === detail.project.managerId ? (
+                    <span className="team-note">{t('tm_help_manager')}</span>
+                  ) : (
+                    roleOf(m.role) === READ_ONLY_TEAM_ROLE && taskCount(m.userId) === 0 && <span className="team-note">{t('tm_readOnly')}</span>
                   )}
                 </td>
-                <td className="num ink-2">
+                <td className="num ink-2" data-label={t('plan')}>
                   {taskCount(m.userId)}
-                  {/* Nothing given to them: a plain Member does not see the project until they have work in it. */}
-                  {taskCount(m.userId) === 0 && m.userId !== detail.project.managerId && (
-                    <span className={m.role === 'Member' ? 'team-note is-warn' : 'team-note'}>
-                      {m.role === 'Member' ? t('teamNoWorkHidden') : t('teamNoWork')}
+                  {/* Nothing given to them: a task assignee does not see the project until a task is theirs. */}
+                  {taskCount(m.userId) === 0 && m.userId !== detail.project.managerId && roleOf(m.role) !== READ_ONLY_TEAM_ROLE && (
+                    <span className={TASK_ONLY_ROLES.includes(m.role) ? 'team-note is-warn' : 'team-note'}>
+                      {TASK_ONLY_ROLES.includes(m.role) ? t('teamNoWorkHidden') : t('teamNoWork')}
                     </span>
                   )}
                 </td>
@@ -1203,12 +1259,20 @@ function TeamTab({ detail, canEdit, onSaved }: { detail: ProjectDetail; canEdit:
               );
             })()}
           </SearchSelect>
+          <select className="select" style={{ width: 'auto', minWidth: 170 }} value={addingAs} aria-label={t('tm_addAs')} title={t('tm_addAs')} onChange={(e) => setAddingAs(e.target.value)}>
+            {PROJECT_ROLES.map((r) => (
+              <option key={r} value={r}>
+                {teamRoleLabel(r, lang)}
+              </option>
+            ))}
+          </select>
           <button
             className="btn"
             disabled={!adding}
             onClick={() => {
-              if (adding) setMembers([...members, { userId: adding, role: t('member') }]);
+              if (adding) setMembers([...members, { userId: adding, role: addingAs }]);
               setAdding('');
+              setAddingAs(DEFAULT_TEAM_ROLE);
             }}
           >
             {t('add')}
@@ -1261,6 +1325,8 @@ function DetailsTab({
     scope: p.scope ?? '',
     description: p.description ?? '',
     budget: p.budget === null ? '' : String(p.budget),
+    departmentIds: p.departmentIds,
+    allDepartments: p.allDepartments,
   });
   const set = (k: keyof typeof form, v: string | number) => setForm((f) => ({ ...f, [k]: v }));
   const ro = !canEdit;
@@ -1279,7 +1345,7 @@ function DetailsTab({
           <Field label={t('nameAr')}>
             <input className="input" dir="rtl" disabled={ro} value={form.nameAr} onChange={(e) => set('nameAr', e.target.value)} />
           </Field>
-          <Field label={t('department')}>
+          <Field label={t('np_runDept')}>
             <select className="select" disabled={roGov} value={form.departmentId} onChange={(e) => set('departmentId', Number(e.target.value))}>
               {meta.departments.map((d) => (
                 <option key={d.id} value={d.id}>
@@ -1297,9 +1363,16 @@ function DetailsTab({
               ))}
             </SearchSelect>
           </Field>
-          <Field label={t('sponsor')}>
+          <Field label={t('sponsor')} hint={t('np_sponsorHint')}>
             <SponsorSelect disabled={ro} value={form.sponsor ?? ''} onChange={(v) => set('sponsor', v)} />
           </Field>
+          <div className="field span-2">
+            <span>{t('np_beneficiaries')}</span>
+            <DepartmentsPicker ids={form.departmentIds} all={form.allDepartments} disabled={roGov} onChange={(departmentIds, allDepartments) => setForm((f) => ({ ...f, departmentIds, allDepartments }))} />
+            <em className="hint">
+              {t('np_beneficiariesHint')} {t('np_beneficiariesSee')}
+            </em>
+          </div>
           <Field label={t('priority')}>
             <select className="select" disabled={roGov} value={form.priority} onChange={(e) => set('priority', e.target.value as Priority)}>
               {PRIORITIES.map((x) => (
@@ -1341,7 +1414,8 @@ function DetailsTab({
             <textarea className="textarea" disabled={ro || locked} value={form.scope} onChange={(e) => set('scope', e.target.value)} />
           </Field>
           {(['problemStatement', 'stakeholders', 'businessCase', 'resources', 'riskPlan', 'deliverables', 'acceptanceCriteria'] as const).map((k) => {
-            const f = Object.values(STAGE_FIELDS).flat().find((x) => x.key === k)!;
+            if (k === 'riskPlan' && !p.riskPlan && !meta.permissions.includes('projects.edit_all')) return null;
+            const f = k === 'riskPlan' ? RISK_PLAN_FIELD : Object.values(STAGE_FIELDS).flat().find((x) => x.key === k)!;
             return (
               <Field key={k} label={lang === 'ar' ? f.ar : f.en} className="span-2">
                 {k === 'stakeholders' ? (
@@ -1572,8 +1646,11 @@ function ActivityTab({ detail }: { detail: ProjectDetail }) {
 /** What a team member needs to know about the project they work on: its purpose and what success looks like. */
 function ProjectBrief({ detail }: { detail: ProjectDetail }) {
   const { t, lang } = useT();
-  const { dept } = useApp();
+  const { meta, dept } = useApp();
   const p = detail.project;
+  const receives = p.allDepartments
+    ? t('np_allDepts')
+    : meta.departments.filter((d) => p.departmentIds.includes(d.id)).map((d) => deptName(d, lang)).join(lang === 'ar' ? '، ' : ', ');
   const label = (key: string) => {
     for (const fields of Object.values(STAGE_FIELDS)) {
       const f = fields.find((x) => x.key === key);
@@ -1603,9 +1680,15 @@ function ProjectBrief({ detail }: { detail: ProjectDetail }) {
           <strong>{p.sponsor || '-'}</strong>
         </div>
         <div>
-          <span>{t('department')}</span>
+          <span>{t('np_runDept')}</span>
           <strong>{deptName(dept(p.departmentId), lang)}</strong>
         </div>
+        {receives && (
+          <div>
+            <span>{t('np_beneficiaries')}</span>
+            <strong>{receives}</strong>
+          </div>
+        )}
         <div>
           <span>{t('priority')}</span>
           <strong>{t(`priority_${p.priority}`)}</strong>

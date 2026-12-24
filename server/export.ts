@@ -106,7 +106,7 @@ const PROJECT_COLS: Col[] = [
   { header: 'Priority', key: 'priority', width: 10 },
   { header: 'Gate', key: 'gate', width: 12 },
   { header: 'Executive Sponsor', key: 'sponsor' },
-  { header: 'Project Owner', key: 'owner' },
+  { header: 'Project Manager', key: 'owner' },
   { header: 'Start Date', key: 'start_date', kind: 'date' },
   { header: 'Target Date', key: 'end_date', kind: 'date' },
   // Not in the tracker: the project's baseline, so an exported file re-imports with its slips intact.

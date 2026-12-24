@@ -1,7 +1,6 @@
 import { Router } from 'express';
 import { db } from '../db';
 import { HttpError, can, canGovernProject, route } from '../auth';
-import { loadCalendar } from '../calendar';
 import { aiEnabled, aiVariables, cleanDraft, cleanMessages, draftProject, draftWeeklyUpdate } from '../ai';
 import type { Context } from '../ai';
 import { addDays, todayIso } from '../../shared/dates';
@@ -55,17 +54,16 @@ aiRouter.post(
     spend(req.user!.id);
 
     const today = todayIso();
-    const [{ rows: people }, { rows: q }, calendar] = await Promise.all([
+    const [{ rows: people }, { rows: q }] = await Promise.all([
       db.query('SELECT TOP (400) id, name FROM users WHERE active = 1 ORDER BY name'),
       db.query('SELECT TOP (1) code, starts_on, ends_on FROM quarters WHERE starts_on <= $1 AND ends_on >= $1 ORDER BY starts_on', [today]),
-      loadCalendar(db),
     ]);
     const ctx: Context = {
       today,
       quarter: q[0] ? { code: q[0].code, startsOn: q[0].starts_on, endsOn: q[0].ends_on } : null,
       departments: allowed,
+      allDepartments: deps.map((d) => ({ id: d.id as number, name: d.name as string, nameAr: (d.name_ar as string) ?? '' })),
       people: people.map((p) => ({ id: p.id as number, name: p.name as string })),
-      calendar,
     };
     // The draft on screen goes through the same clean-up as the model's: it came from a browser.
     const current = req.body?.draft ? cleanDraft(req.body.draft, ctx) : null;

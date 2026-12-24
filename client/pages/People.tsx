@@ -3,6 +3,7 @@ import { motion } from 'motion/react';
 import {
   AddressBook,
   ArrowsMerge,
+  Briefcase,
   Buildings,
   EnvelopeSimple,
   CalendarBlank,
@@ -23,8 +24,9 @@ import {
   UserPlus,
   TreeStructure,
 } from '@phosphor-icons/react';
-import type { DirectoryEntry, Permission, ProjectSummary, RoleDef, User } from '../../shared/types';
-import { PERMISSIONS, COMPANY_DOMAIN, isCompanyEmail } from '../../shared/permissions';
+import type { DirectoryEntry, Permission, ProjectSummary, RoleDef, RoleKind, User } from '../../shared/types';
+import { rolesOf } from '../../shared/types';
+import { PERMISSIONS, COMPANY_DOMAIN, MEMBER_ROLE_ID, isCompanyEmail } from '../../shared/permissions';
 import { api } from '../api';
 import { navigate, useApp, useLoad, useToast } from '../lib/app';
 import { useT } from '../lib/i18n';
@@ -35,6 +37,8 @@ import { Avatar, deptColor, Dialog, Field, Segmented } from '../components/ui';
 import { ActivityTab, CalendarTab, DepartmentsTab } from './PeopleExtra';
 import { OrgChart } from '../components/OrgChart';
 import { PermissionMatrix } from '../components/PermissionMatrix';
+import { hasAnyRole, RolePicker, withAdminRole } from '../components/RolePicker';
+import type { RoleChoice } from '../components/RolePicker';
 import { LearnMore } from '../components/Tour';
 
 /** makeHead: also make the person the head of their department (replacing the current head, if any). */
@@ -231,13 +235,13 @@ export function People({ tab }: { tab: string }) {
 // ---- Users ------------------------------------------------------------------
 
 function UsersTab() {
-  const { meta, reloadMeta, dept, roleName } = useApp();
-  // A role that starts projects only in the departments its holder heads: such a person must be linked as a head.
-  const startsInOwnDept = (roleId: string) => {
-    const p = meta.roles.find((r) => r.id === roleId)?.permissions ?? [];
-    return p.includes('projects.create') && !p.includes('projects.edit_all') && !p.includes('projects.assign');
-  };
+  const { meta, reloadMeta, dept, roleName, roleNames, userCan } = useApp();
+  // Someone whose roles start projects only in the departments they head: such a person must be linked as a head.
+  const startsInOwnDept = (u: RoleChoice) => userCan(u, 'projects.create') && !userCan(u, 'projects.edit_all') && !userCan(u, 'projects.assign');
   const { t, lang } = useT();
+  const roleLabel = (r: RoleDef) => (lang === 'ar' && r.nameAr ? r.nameAr : r.name);
+  const companyRoles = meta.roles.filter((r) => r.kind === 'company');
+  const systemRoles = meta.roles.filter((r) => r.kind === 'system');
   const toast = useToast();
   const [draft, setDraft] = useState<Draft | null>(null);
   // Opened from the Directory (or a link): ?edit=ID opens that account.
@@ -251,7 +255,13 @@ function UsersTab() {
   }, []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [roleFilter, setRoleFilter] = useState<string>('all');
+  // The two kinds of role filter apart: a department head who is also a project manager is under both.
+  const [companyPick, setCompanyFilter] = useState<string>('all');
+  const [systemPick, setSystemFilter] = useState<string>('all');
+  // The role picked to filter by counts while it is still on its line: one whose kind changed, or that was deleted
+  // meanwhile, must not leave the list empty with nothing shown as picked.
+  const companyFilter = companyRoles.some((r) => r.id === companyPick) ? companyPick : 'all';
+  const systemFilter = systemRoles.some((r) => r.id === systemPick) ? systemPick : 'all';
   const [query, setQuery] = useState('');
   const [link, setLink] = useState<IssuedLink | null>(null);
   const { data: projects } = useLoad(() => api.get<ProjectSummary[]>('/api/projects'), [], 'projects-all');
@@ -260,7 +270,8 @@ function UsersTab() {
   const projectCount = new Map<number, number>();
   for (const p of projects ?? []) if (p.managerId) projectCount.set(p.managerId, (projectCount.get(p.managerId) ?? 0) + 1);
   const shown = meta.users
-    .filter((u) => roleFilter === 'all' || u.roleId === roleFilter)
+    .filter((u) => companyFilter === 'all' || u.companyRoleId === companyFilter)
+    .filter((u) => systemFilter === 'all' || u.roleIds.includes(systemFilter))
     // Name, email, title or department: any part of it, in any case.
     .filter((u) => {
       const q = query.trim().toLowerCase();
@@ -269,6 +280,10 @@ function UsersTab() {
       return [u.name, u.email, u.title, d?.name, d?.nameAr].some((v) => (v ?? '').toLowerCase().includes(q));
     })
     .sort((a, b) => Number(b.active) - Number(a.active) || a.name.localeCompare(b.name));
+
+  // The roles in the dialog. A system admin, and the owner, always hold PMO admin.
+  const adminLocked = !!draft?.systemAdmin || !!draft?.owner;
+  const draftRoles = withAdminRole({ companyRoleId: draft?.companyRoleId ?? null, roleIds: draft?.roleIds ?? [] }, adminLocked);
 
   const save = async () => {
     if (!draft) return;
@@ -284,7 +299,7 @@ function UsersTab() {
           // The sign-in email, only when it changed.
           ...(original && draft.email && draft.email.toLowerCase() !== original.email.toLowerCase() ? { email: draft.email } : {}),
           title: draft.title ?? null,
-          roleId: draft.roleId,
+          ...draftRoles,
           departmentId: draft.departmentId ?? null,
           makeHead: draft.makeHead === true,
           // Only the owner sees this switch; send it only when it changed.
@@ -292,7 +307,7 @@ function UsersTab() {
         });
         headOf = (saved as { linkedHeadOf?: string | null }).linkedHeadOf ?? null;
       } else {
-        const made = await api.post<WithLink & { linkedHeadOf?: string | null; held?: boolean }>('/api/users', { ...draft, sendEmail: draft.sendEmail === true });
+        const made = await api.post<WithLink & { linkedHeadOf?: string | null; held?: boolean }>('/api/users', { ...draft, ...draftRoles, sendEmail: draft.sendEmail === true });
         headOf = made.linkedHeadOf ?? null;
         if (made.held) toast(t('setupHeld', { name: made.name }));
         else told(made);
@@ -381,16 +396,36 @@ function UsersTab() {
 
   return (
     <>
+      <div className="role-filters">
+        {(
+          [
+            ['company', t('us_companyRoles'), companyRoles, companyFilter, setCompanyFilter, (u: User, id: string) => u.companyRoleId === id],
+            ['system', t('us_systemRoles'), systemRoles, systemFilter, setSystemFilter, (u: User, id: string) => u.roleIds.includes(id)],
+          ] as const
+        ).map(([kind, label, list, value, setValue, holds]) => (
+          <div key={kind} className="role-filter">
+            <span className="role-filter-label">{label}</span>
+            <Segmented
+              label={label}
+              value={value}
+              onChange={setValue}
+              options={[
+                { value: 'all', label: t('allPeople') },
+                ...list.map((r) => ({
+                  value: r.id,
+                  label: (
+                    <>
+                      {roleLabel(r)}
+                      <span className="role-filter-n num">{meta.users.filter((u) => holds(u, r.id)).length}</span>
+                    </>
+                  ),
+                })),
+              ]}
+            />
+          </div>
+        ))}
+      </div>
       <div className="filters">
-        <Segmented
-          label={t('role')}
-          value={roleFilter}
-          onChange={setRoleFilter}
-          options={[
-            { value: 'all', label: t('allPeople') },
-            ...meta.roles.map((r) => ({ value: r.id, label: lang === 'ar' && r.nameAr ? r.nameAr : r.name })),
-          ]}
-        />
         <div className="search" style={{ flex: '1 1 240px', maxWidth: 360 }}>
           <MagnifyingGlass size={16} aria-hidden />
           <input className="input" type="search" placeholder={t('us_search')} aria-label={t('us_search')} value={query} onChange={(e) => setQuery(e.target.value)} />
@@ -412,7 +447,9 @@ function UsersTab() {
           style={meta.emailSignIn ? undefined : { marginInlineStart: 'auto' }}
           onClick={() => {
             setError(null);
-            setDraft({ roleId: 'member', departmentId: meta.departments[0]?.id ?? null });
+            // A team member to begin with, in the field of that role's kind.
+            const start = meta.roles.find((r) => r.id === MEMBER_ROLE_ID);
+            setDraft({ companyRoleId: start?.kind === 'company' ? start.id : null, roleIds: start?.kind === 'system' ? [start.id] : [], departmentId: meta.departments[0]?.id ?? null });
           }}
         >
           <Plus size={15} weight="bold" aria-hidden />
@@ -434,7 +471,7 @@ function UsersTab() {
                   {isOwnerCard && <LockSimple size={13} weight="fill" className="muted" aria-label={t('ownerAccount')} />}
                 </div>
                 <div className="muted" style={{ fontSize: 13 }}>
-                  {u.title || roleName(u.roleId, lang)}
+                  {u.title || roleNames(u, lang).join(' · ')}
                 </div>
                 <div className="code" style={{ marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {u.email}
@@ -446,7 +483,19 @@ function UsersTab() {
                       {u.owner ? t('ownerAccountShort') : t('systemAdmin')}
                     </span>
                   )}
-                  <span className="tag">{roleName(u.roleId, lang)}</span>
+                  {u.companyRoleId && roleName(u.companyRoleId, lang) && (
+                    <span className="tag tag-company" title={t('companyRole')}>
+                      <Briefcase size={13} weight="fill" aria-hidden />
+                      {roleName(u.companyRoleId, lang)}
+                    </span>
+                  )}
+                  {u.roleIds.map((id) =>
+                    roleName(id, lang) ? (
+                      <span key={id} className="tag tag-system" title={t('systemRoles')}>
+                        {roleName(id, lang)}
+                      </span>
+                    ) : null,
+                  )}
                   {d && (
                     <span className="tag">
                       <span className="swatch" style={{ background: deptColor(d.colorSlot) }} />
@@ -454,7 +503,7 @@ function UsersTab() {
                     </span>
                   )}
                   {led > 0 && <span className="tag num">{t('leads', { n: led })}</span>}
-                  {u.active && startsInOwnDept(u.roleId) && !meta.departments.some((x) => x.headUserId === u.id) && (
+                  {u.active && startsInOwnDept(u) && !meta.departments.some((x) => x.headUserId === u.id) && (
                     <span className="tag tag-warn" title={t('headNotLinkedHint')}>
                       {t('headNotLinked')}
                     </span>
@@ -529,7 +578,7 @@ function UsersTab() {
               <button className="btn" onClick={() => setDraft(null)}>
                 {t('cancel')}
               </button>
-              <button className="btn btn-primary" disabled={busy || !draft.name?.trim() || !emailOk} onClick={save}>
+              <button className="btn btn-primary" disabled={busy || !draft.name?.trim() || !emailOk || !hasAnyRole(draftRoles)} onClick={save}>
                 {t('save')}
               </button>
             </>
@@ -562,35 +611,30 @@ function UsersTab() {
                 <span>{t('ai_pausedHint')}</span>
               </label>
             </Field>
-            <Field label={t('role')}>
-              <select
-                className="select"
-                value={draft.systemAdmin || draft.owner ? 'admin' : draft.roleId}
-                disabled={!!draft.systemAdmin || !!draft.owner || draft.id === meta.me.id}
-                onChange={(e) => setDraft({ ...draft, roleId: e.target.value })}
-              >
-                {meta.roles.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {lang === 'ar' && r.nameAr ? r.nameAr : r.name}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Field label={t('department')}>
-              <select className="select" value={draft.departmentId ?? ''} onChange={(e) => setDraft({ ...draft, departmentId: e.target.value ? Number(e.target.value) : null })}>
-                <option value="">-</option>
-                {meta.departments.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {deptName(d, lang)}
-                  </option>
-                ))}
-              </select>
-            </Field>
+            {/* Position in the company (beside the department), and responsibilities in the system: two fields, neither changes the other. */}
+            <RolePicker
+              value={{ companyRoleId: draft.companyRoleId ?? null, roleIds: draft.roleIds ?? [] }}
+              onChange={(r) => setDraft({ ...draft, ...r })}
+              lockAdmin={adminLocked}
+              // Nobody changes their own roles. The owner apart: nobody else may change the owner's.
+              disabled={draft.id === meta.me.id && !draft.owner}
+            >
+              <Field label={t('department')}>
+                <select className="select" value={draft.departmentId ?? ''} onChange={(e) => setDraft({ ...draft, departmentId: e.target.value ? Number(e.target.value) : null })}>
+                  <option value="">-</option>
+                  {meta.departments.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {deptName(d, lang)}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            </RolePicker>
             {(() => {
               // A department head starts projects only in the department they head: say whether they will, and
               // let the admin make them the head (replacing the current one) from here.
               const d = meta.departments.find((x) => x.id === draft.departmentId);
-              if (!d || draft.systemAdmin || !startsInOwnDept(draft.roleId ?? '')) return null;
+              if (!d || draft.systemAdmin || !startsInOwnDept(draftRoles)) return null;
               if (draft.id && d.headUserId === draft.id) {
                 return <p className="span-2 muted" style={{ margin: 0, fontSize: 13 }}>{t('isHeadOf', { dept: deptName(d, lang) })}</p>;
               }
@@ -625,7 +669,7 @@ function UsersTab() {
                 <input
                   type="checkbox"
                   checked={!!draft.systemAdmin}
-                  onChange={(e) => setDraft({ ...draft, systemAdmin: e.target.checked, roleId: e.target.checked ? 'admin' : draft.roleId })}
+                  onChange={(e) => setDraft({ ...draft, systemAdmin: e.target.checked })}
                 />
                 <span>
                   <strong style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -939,7 +983,11 @@ function GiveAccessDialog({ entry, onClose, onDone }: { entry: DirectoryEntry; o
   const { meta } = useApp();
   const { t, lang } = useT();
   const [email, setEmail] = useState('');
-  const [roleId, setRoleId] = useState(entry.projects > 0 ? 'pm' : 'member');
+  // Someone who already runs projects starts as a project manager; anyone else as a team member.
+  const [roles, setRoles] = useState<RoleChoice>(() => {
+    const first = entry.projects > 0 ? 'pm' : MEMBER_ROLE_ID;
+    return { companyRoleId: null, roleIds: meta.roles.some((r) => r.id === first && r.kind === 'system') ? [first] : [] };
+  });
   const [systemAdmin, setSystemAdmin] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -947,7 +995,7 @@ function GiveAccessDialog({ entry, onClose, onDone }: { entry: DirectoryEntry; o
     setBusy(true);
     setError(null);
     try {
-      onDone(await api.post<WithLink>('/api/users', { email, name: entry.name, roleId, systemAdmin }));
+      onDone(await api.post<WithLink>('/api/users', { email, name: entry.name, ...withAdminRole(roles, systemAdmin), systemAdmin }));
     } catch (e) {
       setError((e as Error).message);
       setBusy(false);
@@ -968,7 +1016,7 @@ function GiveAccessDialog({ entry, onClose, onDone }: { entry: DirectoryEntry; o
           <button className="btn" onClick={onClose}>
             {t('cancel')}
           </button>
-          <button className="btn btn-primary" disabled={busy || !isCompanyEmail(email)} onClick={save}>
+          <button className="btn btn-primary" disabled={busy || !isCompanyEmail(email) || !hasAnyRole(roles, systemAdmin)} onClick={save}>
             {t('giveAccess')}
           </button>
         </>
@@ -978,15 +1026,7 @@ function GiveAccessDialog({ entry, onClose, onDone }: { entry: DirectoryEntry; o
         <Field label={t('companyEmail')} className="span-2">
           <input className="input" type="email" dir="ltr" placeholder={`name${COMPANY_DOMAIN}`} value={email} onChange={(e) => setEmail(e.target.value.trim())} />
         </Field>
-        <Field label={t('role')} className="span-2">
-          <select className="select" value={systemAdmin ? 'admin' : roleId} disabled={systemAdmin} onChange={(e) => setRoleId(e.target.value)}>
-            {meta.roles.map((r) => (
-              <option key={r.id} value={r.id}>
-                {lang === 'ar' && r.nameAr ? r.nameAr : r.name}
-              </option>
-            ))}
-          </select>
-        </Field>
+        <RolePicker wide value={roles} onChange={setRoles} lockAdmin={systemAdmin} />
         {meta.isOwner && (
           <label className="check-row span-2">
             <input type="checkbox" checked={systemAdmin} onChange={(e) => setSystemAdmin(e.target.checked)} />
@@ -1089,7 +1129,7 @@ function RolesTab() {
   const [view, setView] = useState<'table' | 'role'>('table');
   const { t: tt } = useT();
   return (
-    <div style={{ display: 'grid', gap: 12 }}>
+    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 12 }}>
       <Segmented
         label={tt('pm_view')}
         value={view}
@@ -1113,25 +1153,31 @@ function RoleEditor() {
   const [perms, setPerms] = useState<Permission[]>(role?.permissions ?? []);
   const [name, setName] = useState(role?.name ?? '');
   const [nameAr, setNameAr] = useState(role?.nameAr ?? '');
+  const [kind, setKind] = useState<RoleKind>(role?.kind ?? 'system');
   const [creating, setCreating] = useState(false);
 
+  // Keyed on what the role holds, not on the object: the app re-reads its data in the background, and changes not
+  // saved yet must survive that.
+  const savedPerms = JSON.stringify(role?.permissions ?? []);
   useEffect(() => {
     setPerms(role?.permissions ?? []);
     setName(role?.name ?? '');
     setNameAr(role?.nameAr ?? '');
-  }, [role?.id, role?.permissions, role?.name, role?.nameAr]);
+    setKind(role?.kind ?? 'system');
+  }, [role?.id, savedPerms, role?.name, role?.nameAr, role?.kind]);
 
   if (!role) return null;
-  const count = (r: RoleDef) => meta.users.filter((u) => u.roleId === r.id && u.active).length;
+  // Everyone who holds the role, as their company role or among their system roles.
+  const count = (r: RoleDef) => meta.users.filter((u) => u.active && rolesOf(u).includes(r.id)).length;
   const dirty =
     !role.protected &&
-    (JSON.stringify([...perms].sort()) !== JSON.stringify([...role.permissions].sort()) || name !== role.name || nameAr !== role.nameAr);
+    (JSON.stringify([...perms].sort()) !== JSON.stringify([...role.permissions].sort()) || name !== role.name || nameAr !== role.nameAr || kind !== role.kind);
 
   const toggle = (p: Permission) => setPerms((cur) => (cur.includes(p) ? cur.filter((x) => x !== p) : [...cur, p]));
 
   const save = async () => {
     try {
-      await api.patch(`/api/roles/${role.id}`, { name, nameAr, permissions: perms });
+      await api.patch(`/api/roles/${role.id}`, { name, nameAr, permissions: perms, kind });
       await reloadMeta();
       toast(t('permissionsSaved'));
     } catch (e) {
@@ -1153,17 +1199,24 @@ function RoleEditor() {
   return (
     <div className="roles-layout">
       <aside className="roles-list">
-        {meta.roles.map((r, i) => (
-          <button key={r.id} className="role-item enter" style={stagger(i)} aria-current={r.id === role.id} onClick={() => setSelected(r.id)}>
-            {r.id === role.id && <motion.span layoutId="role-pill" className="role-pill" transition={SPRING} />}
-            <span style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-              {r.protected ? <LockSimple size={15} weight="fill" aria-hidden /> : <ShieldCheck size={15} aria-hidden />}
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {lang === 'ar' && r.nameAr ? r.nameAr : r.name}
-              </span>
-            </span>
-            <span className="code">{t('usersOnRole', { n: count(r) })}</span>
-          </button>
+        {(['company', 'system'] as const).map((k) => (
+          <div key={k} className="roles-group">
+            <h3 className="roles-group-title">{t(k === 'company' ? 'us_companyRoles' : 'us_systemRoles')}</h3>
+            {meta.roles
+              .filter((r) => r.kind === k)
+              .map((r, i) => (
+                <button key={r.id} className="role-item enter" style={stagger(i)} aria-current={r.id === role.id} onClick={() => setSelected(r.id)}>
+                  {r.id === role.id && <motion.span layoutId="role-pill" className="role-pill" transition={SPRING} />}
+                  <span style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                    {r.protected ? <LockSimple size={15} weight="fill" aria-hidden /> : k === 'company' ? <Briefcase size={15} aria-hidden /> : <ShieldCheck size={15} aria-hidden />}
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {lang === 'ar' && r.nameAr ? r.nameAr : r.name}
+                    </span>
+                  </span>
+                  <span className="code">{t('usersOnRole', { n: count(r) })}</span>
+                </button>
+              ))}
+          </div>
         ))}
         <button className="btn btn-ghost" style={{ marginTop: 8, justifyContent: 'flex-start' }} onClick={() => setCreating(true)}>
           <Plus size={15} aria-hidden />
@@ -1188,6 +1241,7 @@ function RoleEditor() {
               <Field label={t('nameAr')}>
                 <input className="input" dir="rtl" value={nameAr} onChange={(e) => setNameAr(e.target.value)} />
               </Field>
+              <KindField value={kind} onChange={setKind} />
             </div>
           )}
           {!role.protected && (
@@ -1237,17 +1291,40 @@ function RoleEditor() {
   );
 }
 
+/** What a role is: a position in the company (a person holds one) or a responsibility in the system (several). */
+function KindField({ value, onChange }: { value: RoleKind; onChange: (k: RoleKind) => void }) {
+  const { t } = useT();
+  return (
+    <div className="field span-2">
+      <span>{t('roleKind')}</span>
+      <div>
+        <Segmented
+          label={t('roleKind')}
+          value={value}
+          onChange={onChange}
+          options={[
+            { value: 'company', label: t('roleKind_company') },
+            { value: 'system', label: t('roleKind_system') },
+          ]}
+        />
+      </div>
+      <em className="hint">{t(value === 'company' ? 'roleKindHint_company' : 'roleKindHint_system')}</em>
+    </div>
+  );
+}
+
 function NewRoleDialog({ onClose, onCreated }: { onClose: () => void; onCreated: (id: string) => void }) {
   const { meta, reloadMeta } = useApp();
   const { t, lang } = useT();
   const [name, setName] = useState('');
   const [nameAr, setNameAr] = useState('');
   const [copyFrom, setCopyFrom] = useState('member');
+  const [kind, setKind] = useState<RoleKind>('system');
   const [error, setError] = useState<string | null>(null);
   const create = async () => {
     try {
       const base = meta.roles.find((r) => r.id === copyFrom);
-      const r = await api.post<RoleDef>('/api/roles', { name, nameAr, permissions: base?.permissions ?? [] });
+      const r = await api.post<RoleDef>('/api/roles', { name, nameAr, kind, permissions: base?.permissions ?? [] });
       await reloadMeta();
       onCreated(r.id);
     } catch (e) {
@@ -1282,6 +1359,7 @@ function NewRoleDialog({ onClose, onCreated }: { onClose: () => void; onCreated:
         <Field label={t('nameAr')}>
           <input className="input" dir="rtl" value={nameAr} onChange={(e) => setNameAr(e.target.value)} />
         </Field>
+        <KindField value={kind} onChange={setKind} />
         <Field label={t('copyPermissionsFrom')} className="span-2">
           <select className="select" value={copyFrom} onChange={(e) => setCopyFrom(e.target.value)}>
             {meta.roles.map((r) => (

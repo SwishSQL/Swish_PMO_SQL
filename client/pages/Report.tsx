@@ -1,31 +1,51 @@
 import { useState } from 'react';
 import { Printer } from '@phosphor-icons/react';
-import type { Health, ProjectSummary, StatusUpdate } from '../../shared/types';
-import { addDays, diffDays, weekStart } from '../../shared/dates';
+import type { Health, ProjectSummary } from '../../shared/types';
+import { addDays } from '../../shared/dates';
 import { expectedProgress } from '../../shared/schedule';
-import { progressKpi } from '../../shared/kpi';
+import { planHealth } from '../../shared/planStatus';
 import { api } from '../api';
 import { useApp, useLoad } from '../lib/app';
 import { useT } from '../lib/i18n';
-import { deptName, fmtDate, projectName } from '../lib/format';
-import { deptColor, ErrorState, HealthBadge, PageSkeleton } from '../components/ui';
-import { DateRange, inRange, overlaps } from '../components/DateRange';
+import type { Key } from '../lib/i18n';
+import { deptName, fmtDate, projectName, timeAway } from '../lib/format';
+import { deptColor, ErrorState, HealthIcon, PageSkeleton, Person } from '../components/ui';
+import { DateRange, inRange } from '../components/DateRange';
 import type { Range } from '../components/DateRange';
 import { stagger } from '../lib/motion';
 import { LearnMore } from '../components/Tour';
 
-// The executive report: the portfolio over a chosen period (this quarter unless changed). The projects that run in
-// it, the milestones due and delivered in it, where it stands today and what needs a decision. Printable.
+// The executive report, for the chief executive and the board: the big picture of the projects over a chosen period
+// (this quarter unless changed), in two to three printed pages. How many projects are active and where they stand,
+// how many closed, which departments carry them, who is responsible for each, and which are delayed. No milestone,
+// task or weekly detail: that lives in the project pages, the stand-up and the milestones page.
 
-const ORDER: Health[] = ['on_track', 'done', 'at_risk', 'off_track', 'not_started'];
+/** The statuses of an active project, in reading order, then Closed. */
+const STATUS: Health[] = ['on_track', 'at_risk', 'off_track', 'not_started'];
+const ALL: Health[] = [...STATUS, 'done'];
+/** Delayed first: the order a reader looks for trouble in. */
+const WORST: Health[] = ['off_track', 'at_risk', 'on_track', 'not_started', 'done'];
 const COLOR: Record<Health, string> = {
   on_track: 'var(--ok)',
-  done: 'var(--ink-2)',
   at_risk: 'var(--warn)',
   off_track: 'var(--bad)',
   not_started: 'var(--line-strong)',
+  done: 'var(--ink-2)',
 };
-const LIST = 12;
+const LABEL: Record<Health, Key> = {
+  on_track: 'health_on_track',
+  at_risk: 'health_at_risk',
+  off_track: 'health_off_track',
+  not_started: 'health_not_started',
+  done: 'rep_closed',
+};
+const COUNT: Record<Health, Key> = {
+  on_track: 'cat_onTrack',
+  at_risk: 'cat_atRisk',
+  off_track: 'cat_delayed',
+  not_started: 'rep_nNotStarted',
+  done: 'rep_nClosed',
+};
 
 function thisQuarter(today: string): Range {
   const m = Math.floor((Number(today.slice(5, 7)) - 1) / 3) * 3 + 1;
@@ -35,95 +55,86 @@ function thisQuarter(today: string): Range {
   return { from, to: addDays(end.toISOString().slice(0, 10), -1) };
 }
 
-/** Weekly buckets for a short period, monthly ones for a long one. */
-function buckets(from: string, to: string): { start: string; end: string }[] {
-  const out: { start: string; end: string }[] = [];
-  if (diffDays(from, to) <= 7 * 16) {
-    for (let s = weekStart(from); s <= to; s = addDays(s, 7)) out.push({ start: s, end: addDays(s, 6) });
-    return out;
-  }
-  let s = `${from.slice(0, 7)}-01`;
-  while (s <= to) {
-    const n = new Date(`${s}T00:00:00Z`);
-    n.setUTCMonth(n.getUTCMonth() + 1);
-    const next = n.toISOString().slice(0, 10);
-    out.push({ start: s, end: addDays(next, -1) });
-    s = next;
-  }
-  return out;
-}
+const mean = (xs: number[]) => Math.round(xs.reduce((s, x) => s + x, 0) / xs.length);
 
 export function Report() {
-  const { meta, dept } = useApp();
+  const { meta, user } = useApp();
   const { t, lang } = useT();
   const today = meta.today;
-  const week = weekStart(today);
   const [range, setRange] = useState<Range>(() => thisQuarter(today));
-  const { data, error, reload } = useLoad(async () => {
-    const [projects, cur, prev] = await Promise.all([
-      api.get<ProjectSummary[]>('/api/projects?quarter='),
-      api.get<{ updates: StatusUpdate[] }>(`/api/updates?week=${week}`),
-      api.get<{ updates: StatusUpdate[] }>(`/api/updates?week=${addDays(week, -7)}`),
-    ]);
-    // Latest word from each project: this week's update, else last week's.
-    const latest = new Map<number, StatusUpdate>();
-    for (const u of prev.updates) latest.set(u.projectId, u);
-    for (const u of cur.updates) latest.set(u.projectId, u);
-    return { all: projects, latest };
-  }, [week]);
+  const { data: all, error, reload } = useLoad(() => api.get<ProjectSummary[]>('/api/projects?quarter='), []);
 
   if (error) return <ErrorState message={error} onRetry={reload} />;
-  if (!data) return <PageSkeleton />;
+  if (!all) return <PageSkeleton />;
 
-  const { all, latest } = data;
-  // The projects of the period: those whose window touches it, and any still open that started before its end.
-  const projects = all.filter((p) => overlaps(p.startDate, p.endDate, range) || (p.health !== 'done' && (!range.to || p.startDate <= range.to)));
-  const active = projects.filter((p) => p.health !== 'done');
-  const closed = projects.filter((p) => p.health === 'done' && inRange(p.endDate, range));
-  // Health counts are over the active projects, the same base as the headline (closed ones are counted apart).
-  const count = (h: Health, list = active) => list.filter((p) => p.health === h).length;
-  const { actual: avg, expected } = progressKpi(active, today);
-  const slipped = active.filter((p) => (p.baselineSlip ?? 0) > 0);
-  const onTrackPct = active.length ? Math.round((count('on_track', active) / active.length) * 100) : 0;
+  // Active: every open project that has started, or starts, by the end of the period. Closed: closed inside it, on
+  // the day its closure was approved (its planned finish for an older one with no such day recorded).
+  const active = all.filter((p) => p.health !== 'done' && (!range.to || p.startDate <= range.to));
+  const closedDay = (p: ProjectSummary) => p.closedOn ?? p.endDate;
+  const closed = all.filter((p) => p.health === 'done' && inRange(closedDay(p), range)).sort((a, b) => closedDay(b).localeCompare(closedDay(a)) || a.code.localeCompare(b.code));
+  const count = (h: Health, list: ProjectSummary[] = active) => list.filter((p) => p.health === h).length;
+  const share = (n: number) => (active.length ? Math.round((n / active.length) * 100) : 0);
+  const expectedOf = (p: ProjectSummary) => expectedProgress(p.startDate, p.endDate, today);
 
-  const milestones = projects.flatMap((p) => p.milestones.map((m) => ({ m, p }))).filter(({ m }) => inRange(m.date, range));
-  const delivered = milestones.filter(({ m }) => m.done && m.date <= today).sort((a, b) => b.m.date.localeCompare(a.m.date));
-  const open = milestones.filter(({ m }) => !m.done).sort((a, b) => a.m.date.localeCompare(b.m.date));
-  const overdue = open.filter(({ m }) => m.date < today);
-  const dueSoFar = milestones.filter(({ m }) => m.date <= today);
-  const deliveryPct = dueSoFar.length ? Math.round((dueSoFar.filter(({ m }) => m.done).length / dueSoFar.length) * 100) : null;
+  const bars = ALL.map((h) => ({ h, n: h === 'done' ? closed.length : count(h) }));
+  const peak = Math.max(1, ...bars.map((b) => b.n));
 
-  const attention = active
-    .filter((p) => p.health === 'off_track' || p.health === 'at_risk')
-    .sort((a, b) => (a.health === b.health ? a.code.localeCompare(b.code) : a.health === 'off_track' ? -1 : 1));
   const depts = meta.departments
     .map((d) => {
-      const items = projects.filter((p) => p.departmentId === d.id);
-      const ms = milestones.filter(({ p }) => p.departmentId === d.id);
-      const live = items.filter((p) => p.health !== 'done');
+      const live = active.filter((p) => p.departmentId === d.id);
+      const done = closed.filter((p) => p.departmentId === d.id);
       return {
         d,
-        items,
-        avg: live.length ? Math.round(live.reduce((s, p) => s + p.progress, 0) / live.length) : 100,
-        done: ms.filter(({ m }) => m.done).length,
-        due: ms.length,
+        live,
+        done,
+        total: live.length + done.length,
+        progress: live.length ? mean(live.map((p) => p.progress)) : null,
+        expected: live.length ? mean(live.map(expectedOf)) : null,
+        status: live.length ? planHealth(live.map((p) => p.health)) : ('done' as Health),
+        parts: ALL.map((h) => ({ h, n: h === 'done' ? done.length : count(h, live) })).filter((x) => x.n > 0),
       };
     })
-    .filter((x) => x.items.length)
-    .sort((a, b) => b.items.length - a.items.length);
+    .filter((x) => x.total > 0)
+    .sort((a, b) => b.total - a.total || a.d.name.localeCompare(b.d.name));
+  const deptPeak = Math.max(1, ...depts.map((x) => x.total));
 
-  // The delivery trend over the period (all dates: from the first milestone to today's month).
-  const allDates = milestones.map(({ m }) => m.date).sort();
-  const tFrom = range.from || allDates[0] || today;
-  const tTo = range.to || (allDates[allDates.length - 1] > today ? allDates[allDates.length - 1] : today);
-  const trend = buckets(tFrom, tTo).map((b) => {
-    const inB = milestones.filter(({ m }) => m.date >= b.start && m.date <= b.end);
-    return { ...b, due: inB.length, done: inB.filter(({ m }) => m.done).length, future: b.start > today };
-  });
-  const peak = Math.max(1, ...trend.map((b) => b.due));
-  const monthly = trend.length > 1 && diffDays(trend[0].start, trend[1].start) > 7;
+  // Who is responsible for what: the active projects under the person who runs them.
+  const byOwner = new Map<string, { id: number | null; name: string | null; items: ProjectSummary[] }>();
+  for (const p of active) {
+    const name = p.managerName?.trim() || null;
+    const key = p.managerId ? `u${p.managerId}` : name ? `n${name.toLowerCase()}` : '';
+    const o = byOwner.get(key) ?? { id: p.managerId, name, items: [] };
+    o.items.push(p);
+    byOwner.set(key, o);
+  }
+  const ownerName = (o: { id: number | null; name: string | null }) => user(o.id ?? undefined)?.name ?? o.name ?? '';
+  const owners = [...byOwner.entries()]
+    .map(([key, o]) => ({ key, ...o, items: [...o.items].sort((a, b) => WORST.indexOf(a.health) - WORST.indexOf(b.health) || a.code.localeCompare(b.code)) }))
+    .sort((a, b) => Number(a.key === '') - Number(b.key === '') || b.items.length - a.items.length || ownerName(a).localeCompare(ownerName(b)));
 
-  const periodLabel = range.from || range.to ? `${fmtDate(range.from || allDates[0] || today, lang, true)} – ${fmtDate(range.to || today, lang, true)}` : t('rep_periodAll');
+  const delayed = active
+    .filter((p) => p.health === 'off_track')
+    .sort((a, b) => expectedOf(b) - b.progress - (expectedOf(a) - a.progress) || a.code.localeCompare(b.code));
+
+  const first = [...active, ...closed].map((p) => p.startDate).sort()[0] ?? today;
+  const periodLabel = range.from || range.to ? `${fmtDate(range.from || first, lang, true)} – ${fmtDate(range.to || today, lang, true)}` : t('rep_periodAll');
+  const dept = (p: ProjectSummary) => meta.departments.find((d) => d.id === p.departmentId);
+  const DeptCell = ({ p }: { p: ProjectSummary }) => (
+    <span className="xr-dept">
+      <span className="swatch" style={{ background: deptColor(dept(p)?.colorSlot) }} />
+      {deptName(dept(p), lang) || '-'}
+    </span>
+  );
+  const legend = (list: Health[]) => (
+    <div className="qt-legend xr-legend">
+      {list.map((h) => (
+        <span key={h}>
+          <i style={{ background: COLOR[h] }} />
+          {t(LABEL[h])}
+        </span>
+      ))}
+    </div>
+  );
 
   return (
     <>
@@ -143,252 +154,314 @@ export function Report() {
 
       <article className="report exec enter" style={stagger(1)}>
         <header className="exec-head">
-          <div className="code">
-            {t('rep_period')} · {t('asOf', { d: fmtDate(today, lang, true) })}
+          <div className="xr-brand">
+            <span>
+              {t('groupHome')} · {t('report')}
+            </span>
+            <span>{t('asOf', { d: fmtDate(today, lang, true) })}</span>
           </div>
+          <div className="code">{t('rep_period')}</div>
           <h1>{periodLabel}</h1>
           <p className="lede">
             {t('summarySentence', {
-              onTrack: count('on_track', active),
+              onTrack: count('on_track'),
               total: active.length,
-              atRisk: count('at_risk', active),
-              offTrack: count('off_track', active),
-              notStarted: count('not_started', active),
-            })}
+              atRisk: count('at_risk'),
+              offTrack: count('off_track'),
+              notStarted: count('not_started'),
+            })}{' '}
+            {t('rep_closedSentence', { n: closed.length })}
           </p>
         </header>
 
-        {projects.length === 0 ? (
+        {active.length + closed.length === 0 ? (
           <p className="muted" style={{ marginTop: 24 }}>
             {t('rep_noProjects')}
           </p>
         ) : (
           <>
             <div className="exec-kpis">
-              <Kpi label={t('rep_kpiActive')} value={String(active.length)} note={t('rep_kpiActiveNote', { n: projects.length, closed: closed.length })} />
-              <Kpi
-                label={t('rep_kpiOnTrack')}
-                value={`${onTrackPct}%`}
-                note={t('rep_kpiOnTrackNote', { n: count('on_track', active), total: active.length })}
-                tone={onTrackPct >= 70 ? 'ok' : onTrackPct >= 40 ? 'warn' : 'bad'}
-              />
-              <Kpi label={t('rep_kpiProgress')} value={`${avg}%`} note={`${t('rep_kpiProgressNote', { e: expected })} · ${t('def_progressShort', { n: active.length })}`} tone={avg + 5 >= expected ? 'ok' : avg + 15 >= expected ? 'warn' : 'bad'} bar={{ value: avg, mark: expected }} />
-              <Kpi
-                label={t('rep_kpiDelivered')}
-                value={deliveryPct === null ? '–' : `${deliveryPct}%`}
-                note={t('rep_kpiDeliveredNote', { d: dueSoFar.filter(({ m }) => m.done).length, n: dueSoFar.length })}
-                tone={deliveryPct === null || deliveryPct >= 80 ? 'ok' : deliveryPct >= 60 ? 'warn' : 'bad'}
-              />
-              <Kpi label={t('rep_kpiOverdue')} value={String(overdue.length)} note={t('def_overdue')} tone={overdue.length ? 'bad' : 'ok'} />
-              <Kpi label={t('rep_kpiSlipped')} value={String(slipped.length)} note={t('rep_kpiSlippedNote')} tone={slipped.length ? 'warn' : 'ok'} />
+              <Kpi label={t('rep_kpiActive')} value={active.length} note={count('not_started') ? `${t('rep_kpiActiveHow')} ${t('rep_kpiActiveLater', { n: count('not_started') })}` : t('rep_kpiActiveHow')} />
+              {(['on_track', 'at_risk', 'off_track'] as Health[]).map((h) => (
+                <Kpi key={h} health={h} label={t(LABEL[h])} value={count(h)} note={t('rep_shareOfActive', { p: share(count(h)), n: active.length })} />
+              ))}
+              <Kpi health="done" label={t('rep_kpiClosed')} value={closed.length} note={t('rep_kpiClosedHow')} />
             </div>
 
             <div className="exec-grid">
               <section className="exec-card">
-                <h2>{t('rep_healthMix')}</h2>
-                <div className="health-strip exec-strip" role="img" aria-label={ORDER.map((h) => `${t(`health_${h}`)} ${count(h)}`).join(', ')}>
-                  {ORDER.map((h) => (count(h) ? <span key={h} title={`${t(`health_${h}`)}: ${count(h)}`} style={{ flex: count(h), background: COLOR[h] }} /> : null))}
-                </div>
-                <ul className="exec-legend">
-                  {ORDER.filter((h) => count(h) > 0).map((h) => (
-                    <li key={h}>
-                      <span className="swatch" style={{ background: COLOR[h] }} />
-                      {t(`health_${h}`)}
-                      <strong className="num">{count(h)}</strong>
-                      <span className="muted num">{active.length ? Math.round((count(h) / active.length) * 100) : 0}%</span>
-                    </li>
+                <h2>{t('rep_byStatus')}</h2>
+                <p className="how">{t('rep_byStatusHow', { n: active.length })}</p>
+                <div className="xr-cols" role="img" aria-label={bars.map((b) => `${t(LABEL[b.h])} ${b.n}`).join(', ')}>
+                  {bars.map((b) => (
+                    <div key={b.h} className={`xr-col${b.h === 'done' ? ' apart' : ''}`} tabIndex={0}>
+                      <div className="xr-plot">
+                        <strong className="num">{b.n}</strong>
+                        {b.n > 0 && <i style={{ height: `calc((100% - 22px) * ${b.n / peak})`, background: COLOR[b.h] }} />}
+                      </div>
+                      <span className="xr-x">{t(LABEL[b.h])}</span>
+                      <span className="qt-tip" aria-hidden>
+                        <b>{t(LABEL[b.h])}</b>
+                        <span>{b.h === 'done' ? t('rep_tipClosed', { n: b.n }) : t('rep_tipStatus', { n: b.n, total: active.length, p: share(b.n) })}</span>
+                      </span>
+                    </div>
                   ))}
-                </ul>
+                </div>
               </section>
 
               <section className="exec-card">
-                <h2>
-                  {t('rep_trend')}
-                  <span className="exec-key">
-                    <i className="due" /> {t('rep_trendDue')} <i className="done" /> {t('rep_trendDone')}
-                  </span>
-                </h2>
-                <div className="exec-trend" role="img" aria-label={trend.map((b) => `${fmtDate(b.start, lang)}: ${b.done}/${b.due}`).join(', ')}>
-                  {trend.map((b, i) => (
-                    <div key={b.start} className={`exec-col${b.future ? ' future' : ''}`} title={`${fmtDate(b.start, lang)} – ${fmtDate(b.end, lang)}: ${b.done} / ${b.due}`}>
-                      <div className="exec-bars">
-                        <span className="due" style={{ height: `${(b.due / peak) * 100}%` }} />
-                        <span className="done" style={{ height: `${(b.done / peak) * 100}%` }} />
-                      </div>
-                      <span className="exec-tick">{i % Math.ceil(trend.length / 8) !== 0 ? ' ' : monthly ? new Date(`${b.start}T00:00:00Z`).toLocaleDateString(lang === 'ar' ? 'ar' : 'en-GB', { month: 'short', timeZone: 'UTC' }) : fmtDate(b.start, lang)}</span>
-                    </div>
-                  ))}
-                </div>
-              </section>
-            </div>
-
-            <h2>{t('byDepartment')}</h2>
-            <div className="table-wrap">
-              <table className="table exec-depts">
-                <thead>
-                  <tr>
-                    <th>{t('department')}</th>
-                    <th className="num">{t('rep_colProjects')}</th>
-                    <th style={{ width: '32%' }}>{t('rep_colHealth')}</th>
-                    <th style={{ width: '18%' }}>{t('rep_colProgress')}</th>
-                    <th className="num">{t('rep_colMilestones')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {depts.map(({ d, items, avg: dAvg, done, due }) => (
-                    <tr key={d.id}>
-                      <td>
-                        <span className="swatch" style={{ background: deptColor(d.colorSlot), display: 'inline-block', marginInlineEnd: 8 }} />
+                <h2>{t('rep_byDeptChart')}</h2>
+                <p className="how">{t('rep_byDeptChartHow', { n: depts.length })}</p>
+                <ul className="xr-bars">
+                  {depts.map(({ d, total, parts }) => (
+                    <li key={d.id} tabIndex={0} aria-label={`${deptName(d, lang)}: ${total}. ${parts.map((x) => t(COUNT[x.h], { n: x.n })).join(', ')}`}>
+                      <span className="xr-bar-name" title={deptName(d, lang)}>
                         {deptName(d, lang)}
-                      </td>
-                      <td className="num">{items.length}</td>
-                      <td>
-                        <div className="health-strip" style={{ height: 10 }}>
-                          {ORDER.map((h) => {
-                            const n = items.filter((p) => p.health === h).length;
-                            return n ? <span key={h} title={`${t(`health_${h}`)}: ${n}`} style={{ flex: n, background: COLOR[h] }} /> : null;
-                          })}
-                        </div>
-                      </td>
-                      <td>
-                        <div className="exec-progress">
-                          <span style={{ width: `${dAvg}%` }} />
-                        </div>
-                        <span className="num ink-2" style={{ fontSize: 12 }}>
-                          {dAvg}%
+                      </span>
+                      <span className="xr-bar-track" aria-hidden>
+                        <span className="xr-bar-fill" style={{ width: `${(total / deptPeak) * 100}%` }}>
+                          {parts.map((x) => (
+                            <i key={x.h} style={{ flex: x.n, background: COLOR[x.h] }} />
+                          ))}
                         </span>
-                      </td>
-                      <td className="num">
-                        {due ? (
-                          <>
-                            {done} / {due}
-                          </>
-                        ) : (
-                          <span className="muted">–</span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            <h2>{t('needsAttention')}</h2>
-            <p className="muted" style={{ margin: '-6px 0 12px', fontSize: 13 }}>
-              {t('rep_attentionSub')}
-            </p>
-            {attention.length === 0 ? (
-              <p className="muted">{t('nothingNeedsAttention')}</p>
-            ) : (
-              <div className="attention">
-                {attention.map((p) => {
-                  const u = latest.get(p.id);
-                  const exp = expectedProgress(p.startDate, p.endDate, today);
-                  const slip = p.baselineSlip ?? 0;
-                  return (
-                    <div key={p.id}>
-                      <div>
-                        <div className="code">
-                          {p.code} {deptName(dept(p.departmentId), lang)}
-                        </div>
-                        <a href={`#/projects/${p.id}/plan`} style={{ fontWeight: 600, fontSize: 15, textDecoration: 'none' }}>
-                          {projectName(p, lang)}
-                        </a>
-                        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginTop: 6, fontSize: 13 }}>
-                          <HealthBadge health={p.health} />
-                          <span className="ink-2">{p.managerName}</span>
-                          <span className="num ink-2">
-                            {p.progress}% / {exp}%
-                          </span>
-                          {slip > 0 && <span style={{ color: 'var(--bad)' }}>{t('slipDays', { n: slip })}</span>}
-                        </div>
-                      </div>
-                      <div style={{ display: 'grid', gap: 8 }}>
-                        {(u?.blockers || p.blocker) && (
-                          <div className="update-block">
-                            <h4>{t('blockers')}</h4>
-                            <p>{u?.blockers || p.blocker}</p>
-                          </div>
-                        )}
-                        {u?.decisions && (
-                          <div className="update-block is-decision">
-                            <h4>{t('decisions')}</h4>
-                            <p>{u.decisions}</p>
-                          </div>
-                        )}
-                        {/* No weekly update yet: show the latest word from the tracker instead. */}
-                        {!u && p.lastComment && (
-                          <div className="update-block">
-                            <h4>{t('latestUpdate')}</h4>
-                            <p>{p.lastComment.length > 320 ? `${p.lastComment.slice(0, 319)}…` : p.lastComment}</p>
-                          </div>
-                        )}
-                        {!u?.blockers && !p.blocker && !u?.decisions && !(!u && p.lastComment) && <span className="muted">{u ? u.accomplishments : t('noUpdateYet')}</span>}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            <div className="two-col">
-              <MilestoneList title={t('rep_deliveredIn')} items={delivered} today={today} empty={t('noneInWindow')} />
-              <MilestoneList title={t('rep_openIn')} items={open} today={today} empty={t('noneInWindow')} />
-            </div>
-
-            {closed.length > 0 && (
-              <>
-                <h2>{t('rep_closedIn')}</h2>
-                <ul className="mlist">
-                  {closed.map((p) => (
-                    <li key={p.id}>
-                      <span className="num muted">{fmtDate(p.endDate, lang)}</span>
-                      <span>
-                        {projectName(p, lang)} <span className="code">{p.code}</span>
+                      </span>
+                      <strong className="num" aria-hidden>
+                        {total}
+                      </strong>
+                      <span className="qt-tip" aria-hidden>
+                        <b>{deptName(d, lang)}</b>
+                        {parts.map((x) => (
+                          <span key={x.h}>{t(COUNT[x.h], { n: x.n })}</span>
+                        ))}
                       </span>
                     </li>
                   ))}
                 </ul>
-              </>
-            )}
+                {legend(ALL.filter((h) => bars.find((b) => b.h === h)!.n > 0))}
+              </section>
+            </div>
 
-            <h2>{t('allProjects')}</h2>
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>{t('project')}</th>
-                    <th>{t('manager')}</th>
-                    <th>{t('health')}</th>
-                    <th className="num">{t('progress')}</th>
-                    <th>{t('finish')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {projects.map((p) => {
-                    const slip = p.baselineSlip ?? 0;
-                    return (
-                      <tr key={p.id}>
+            <section className="xr-sec">
+              <h2>{t('byDepartment')}</h2>
+              <p className="how">{t('rep_byDeptHow')}</p>
+              <div className="table-wrap">
+                <table className="table xr-table exec-depts">
+                  <thead>
+                    <tr>
+                      <th>{t('department')}</th>
+                      <th className="num">{t('rep_colProjects')}</th>
+                      <th className="num">{t('rep_colActive')}</th>
+                      <th className="num">{t('rep_closed')}</th>
+                      <th>{t('rep_colProgress')}</th>
+                      <th>{t('rep_colOverall')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {depts.map(({ d, live, done, total, progress, expected, status, parts }) => (
+                      <tr key={d.id}>
                         <td>
-                          <a href={`#/projects/${p.id}/plan`} style={{ textDecoration: 'none' }}>
-                            <span className="code">{p.code}</span> {projectName(p, lang)}
-                          </a>
+                          <span className="xr-dept">
+                            <span className="swatch" style={{ background: deptColor(d.colorSlot) }} />
+                            <strong>{deptName(d, lang)}</strong>
+                          </span>
                         </td>
-                        <td className="ink-2">{p.managerName}</td>
-                        <td>
-                          <HealthBadge health={p.health} />
-                        </td>
-                        <td className="num">{p.progress}%</td>
                         <td className="num">
-                          {fmtDate(p.endDate, lang)}
-                          {slip > 0 && <span style={{ color: 'var(--bad)', marginInlineStart: 6, fontSize: 12 }}>+{slip}d</span>}
+                          <strong>{total}</strong>
+                        </td>
+                        <td className="num">{live.length}</td>
+                        <td className="num">{done.length}</td>
+                        <td data-sort={progress ?? ''}>
+                          {progress === null ? (
+                            <span className="muted">-</span>
+                          ) : (
+                            <span className="xr-progress" title={t('rep_expected', { e: expected ?? 0 })}>
+                              <span className="exec-progress" aria-hidden>
+                                <span style={{ width: `${progress}%` }} />
+                                <i style={{ insetInlineStart: `${expected}%` }} />
+                              </span>
+                              <span className="num">{progress}%</span>
+                            </span>
+                          )}
+                        </td>
+                        <td>
+                          <span className="xr-overall">
+                            <StatusPill health={status} />
+                            <span className="xr-mix">
+                              {parts
+                                .filter((x) => x.h !== 'done')
+                                .sort((a, b) => WORST.indexOf(a.h) - WORST.indexOf(b.h))
+                                .map((x) => t(COUNT[x.h], { n: x.n }))
+                                .join(' · ')}
+                            </span>
+                          </span>
                         </td>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            <section className="xr-sec">
+              <h2>
+                {t('rep_delayedTitle')} <span className="xr-n num">{delayed.length}</span>
+              </h2>
+              <p className="how">{t('rep_delayedHow')}</p>
+              {delayed.length === 0 ? (
+                <p className="xr-none">{t('rep_noDelayed')}</p>
+              ) : (
+                <div className="table-wrap">
+                  <table className="table xr-table xr-delayed">
+                    <thead>
+                      <tr>
+                        <th>{t('project')}</th>
+                        <th>{t('department')}</th>
+                        <th>{t('rep_colManager')}</th>
+                        <th>{t('rep_colFinish')}</th>
+                        <th>{t('rep_colProgress')}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {delayed.map((p) => (
+                        <tr key={p.id}>
+                          <td>
+                            <a className="xr-proj" href={`#/projects/${p.id}`}>
+                              <strong>{projectName(p, lang)}</strong>
+                              <span className="code">{p.code}</span>
+                            </a>
+                          </td>
+                          <td>
+                            <DeptCell p={p} />
+                          </td>
+                          <td>
+                            <Person user={user(p.managerId ?? undefined)} name={p.managerName} />
+                          </td>
+                          <td data-sort={p.endDate}>
+                            <span className="xr-date">
+                              <span className="num">{fmtDate(p.endDate, lang, true)}</span>
+                              {p.endDate < today && <span className="xr-past">{t('su_ended', { when: timeAway(p.endDate, today, lang) })}</span>}
+                            </span>
+                          </td>
+                          <td data-sort={p.progress}>
+                            <span className="xr-progress">
+                              <span className="exec-progress" aria-hidden>
+                                <span style={{ width: `${p.progress}%` }} />
+                                <i style={{ insetInlineStart: `${expectedOf(p)}%` }} />
+                              </span>
+                              <span className="num">{p.progress}%</span>
+                            </span>
+                            <span className="xr-mix">{t('rep_expectedShort', { e: expectedOf(p) })}</span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+
+            <section className="xr-sec">
+              <h2>{t('rep_pmTitle')}</h2>
+              <p className="how">{t('rep_pmHow', { n: active.length, m: owners.filter((o) => o.key !== '').length })}</p>
+              {owners.length === 0 ? (
+                <p className="xr-none">{t('rep_noActive')}</p>
+              ) : (
+                <>
+                  <div className="table-wrap">
+                    <table className="table xr-table xr-pm">
+                      <thead>
+                        <tr>
+                          <th>{t('rep_colManager')}</th>
+                          <th className="num">{t('rep_colProjects')}</th>
+                          <th>{t('rep_colTheirProjects')}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {owners.map((o) => (
+                          <tr key={o.key}>
+                            <td>
+                              <Person user={user(o.id ?? undefined)} name={o.name} />
+                            </td>
+                            <td className="num">
+                              <strong>{o.items.length}</strong>
+                            </td>
+                            <td data-sort={o.items.length}>
+                              <ul className="xr-list">
+                                {o.items.map((p) => (
+                                  <li key={p.id}>
+                                    <span className={`h-${p.health}`} title={t(LABEL[p.health])}>
+                                      <HealthIcon health={p.health} size={13} />
+                                    </span>
+                                    <a href={`#/projects/${p.id}`} title={`${p.code} · ${deptName(dept(p), lang)} · ${t(LABEL[p.health])}`}>
+                                      {projectName(p, lang)}
+                                    </a>
+                                  </li>
+                                ))}
+                              </ul>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <div className="qt-legend xr-legend">
+                    {STATUS.filter((h) => count(h) > 0).map((h) => (
+                      <span key={h} className={`h-${h}`}>
+                        <HealthIcon health={h} size={13} />
+                        <em>{t(LABEL[h])}</em>
+                      </span>
+                    ))}
+                  </div>
+                </>
+              )}
+            </section>
+
+            <section className="xr-sec">
+              <h2>
+                {t('rep_closedIn')} <span className="xr-n num">{closed.length}</span>
+              </h2>
+              {closed.length === 0 ? (
+                <p className="xr-none">{t('rep_noClosed')}</p>
+              ) : (
+                <>
+                  <div className="table-wrap">
+                    <table className="table xr-table">
+                      <thead>
+                        <tr>
+                          <th>{t('project')}</th>
+                          <th>{t('department')}</th>
+                          <th>{t('rep_colManager')}</th>
+                          <th>{t('rep_colClosedOn')}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {closed.map((p) => (
+                          <tr key={p.id}>
+                            <td>
+                              <a className="xr-proj" href={`#/projects/${p.id}`}>
+                                <strong>{projectName(p, lang)}</strong>
+                                <span className="code">{p.code}</span>
+                              </a>
+                            </td>
+                            <td>
+                              <DeptCell p={p} />
+                            </td>
+                            <td>
+                              <Person user={user(p.managerId ?? undefined)} name={p.managerName} />
+                            </td>
+                            <td data-sort={closedDay(p)}>
+                              <span className="num">{fmtDate(closedDay(p), lang, true)}</span>
+                              {!p.closedOn && ' *'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  {closed.some((p) => !p.closedOn) && <p className="how">* {t('rep_closedPlanned')}</p>}
+                </>
+              )}
+            </section>
           </>
         )}
       </article>
@@ -396,56 +469,30 @@ export function Report() {
   );
 }
 
-function Kpi({ label, value, note, tone, bar }: { label: string; value: string; note: string; tone?: 'ok' | 'warn' | 'bad'; bar?: { value: number; mark: number } }) {
+function Kpi({ label, value, note, health }: { label: string; value: number; note: string; health?: Health }) {
   return (
-    <div className={`exec-kpi${tone ? ` tone-${tone}` : ''}`}>
-      <span className="exec-kpi-label">{label}</span>
+    <div className={`exec-kpi${health ? ` is-${health}` : ''}`}>
+      <span className="exec-kpi-label">
+        {health && (
+          <span className={`h-${health}`}>
+            <HealthIcon health={health} size={14} />
+          </span>
+        )}
+        {label}
+      </span>
       <span className="exec-kpi-value num">{value}</span>
-      {bar && (
-        <span className="exec-progress" aria-hidden>
-          <span style={{ width: `${bar.value}%` }} />
-          <i style={{ insetInlineStart: `${bar.mark}%` }} />
-        </span>
-      )}
       <span className="exec-kpi-note">{note}</span>
     </div>
   );
 }
 
-function MilestoneList({
-  title,
-  items,
-  today,
-  empty,
-}: {
-  title: string;
-  items: { m: ProjectSummary['milestones'][number]; p: ProjectSummary }[];
-  today: string;
-  empty: string;
-}) {
-  const { t, lang } = useT();
+/** A status as a pill: its icon and its word, never the colour alone. */
+function StatusPill({ health }: { health: Health }) {
+  const { t } = useT();
   return (
-    <section>
-      <h2>
-        {title} <span className="muted num">{items.length}</span>
-      </h2>
-      {items.length === 0 ? (
-        <p className="muted">{empty}</p>
-      ) : (
-        <ul className="mlist">
-          {items.slice(0, LIST).map(({ m, p }) => (
-            <li key={m.id}>
-              <span className="num muted" style={{ color: !m.done && m.date < today ? 'var(--bad)' : undefined }}>
-                {fmtDate(m.date, lang)}
-              </span>
-              <span>
-                {m.name} <span className="code">{p.code}</span>
-              </span>
-            </li>
-          ))}
-          {items.length > LIST && <li className="muted">{t('rep_more', { n: items.length - LIST })}</li>}
-        </ul>
-      )}
-    </section>
+    <span className={`pill h-${health}`}>
+      <HealthIcon health={health} size={14} />
+      {t(LABEL[health])}
+    </span>
   );
 }

@@ -12,7 +12,7 @@ import { fmtDate, projectName, relativeDays } from '../lib/format';
 import { CountUp, stagger } from '../lib/motion';
 import { milestoneFlags } from '../../shared/health';
 import { MsLegend, MsPill, milestoneTone } from '../lib/milestoneTone';
-import { deptColor, Empty, ErrorState, ExportButton, NameAvatar, PageSkeleton, Segmented } from '../components/ui';
+import { Avatar, deptColor, Empty, ErrorState, ExportButton, NameAvatar, PageSkeleton, Segmented } from '../components/ui';
 import { LearnMore } from '../components/Tour';
 
 type StatusFilter = 'overdue' | 'week' | 'stale' | 'warning' | 'open' | 'done' | 'all' | 'lateesc' | 'approval';
@@ -33,7 +33,7 @@ function hashParam(name: string): string | null {
  * tracker's Departments page did.
  */
 export function Milestones() {
-  const { meta, dept, can } = useApp();
+  const { meta, dept, user, can } = useApp();
   const { t, lang } = useT();
   const today = meta.today;
   const { data: all, error, reload } = useLoad(() => api.get<MilestoneRow[]>('/api/milestones'), [], 'milestones');
@@ -339,7 +339,7 @@ export function Milestones() {
                         <td style={{ minWidth: 150 }}>
                           {m.ownerName ? (
                             <span className="person">
-                              <NameAvatar name={m.ownerName} size="sm" />
+                              {user(m.assigneeId) ? <Avatar user={user(m.assigneeId)} size="sm" /> : <NameAvatar name={m.ownerName} size="sm" />}
                               <span>{m.ownerName}</span>
                             </span>
                           ) : (

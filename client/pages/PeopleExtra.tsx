@@ -469,7 +469,8 @@ function summary(a: AuditRow, lang: 'en' | 'ar'): string {
   if ((a.action.startsWith('deadline.') || a.action === 'task.moved') && (d.from || d.to)) bits.push(`${[].concat(d.from ?? []).join(' - ')} → ${[].concat(d.to ?? []).join(' - ')}`);
   if (a.action.startsWith('holiday.') && d.from) bits.push(d.from === d.to ? d.from : `${d.from} → ${d.to}`);
   if (a.action === 'escalation.raised') bits.push(`${lang === 'ar' ? 'المستوى' : 'level'} ${d.level} → ${d.to}`);
-  if (a.action === 'user.created') bits.push(`${d.roleId ?? ''}${d.systemAdmin ? ' (system admin)' : ''}`);
+  if (a.action === 'user.created') bits.push(`${[d.companyRoleId, ...(Array.isArray(d.roleIds) ? d.roleIds : [])].filter(Boolean).join(', ') || (d.roleId ?? '')}${d.systemAdmin ? ' (system admin)' : ''}`);
+  if (a.action === 'user.updated' && Array.isArray(d.roleIds)) bits.push([d.companyRoleId, ...d.roleIds].filter(Boolean).join(', '));
   if (a.action === 'user.activated' && d.linkFrom) bits.push(`${lang === 'ar' ? 'برابط من' : 'link from'} ${d.linkFrom}`);
   return bits.filter(Boolean).join(' · ');
 }

@@ -22,8 +22,11 @@ export interface Queryable {
   query<R = any>(text: string, params?: unknown[]): Promise<QueryResult<R>>;
 }
 
-/** Columns that hold JSON text. They are parsed on the way out (the PostgreSQL driver did it for jsonb). */
-const JSON_COLUMNS = new Set(['permissions', 'detail', 'data', 'areas', 'changes', 'snapshot', 'applied', 'request', 'tours_seen']);
+/**
+ * Columns that hold JSON text. They are parsed on the way out (the PostgreSQL driver did it for jsonb). The backup
+ * reads them as the text they are (server/backup.ts): one list, so a new column cannot be parsed in one and missed there.
+ */
+export const JSON_COLUMNS = new Set(['permissions', 'detail', 'data', 'areas', 'changes', 'snapshot', 'applied', 'request', 'tours_seen']);
 
 function config(): sql.config {
   const url = process.env.DATABASE_URL || process.env.MSSQL_URL;

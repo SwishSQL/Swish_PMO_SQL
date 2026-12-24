@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { ArrowSquareOut, CaretRight, FileArrowUp, LinkSimple, PencilSimple, Plus, Sparkle, WarningCircle } from '@phosphor-icons/react';
 import type { Capability, Dimension, Health, Initiative, PlanLink, ProjectSummary } from '../../shared/types';
 import { api } from '../api';
@@ -6,6 +7,8 @@ import { navigate, useApp, useToast } from '../lib/app';
 import { NewProjectDialog, presetFrom } from './NewProject';
 import { AiProjectDialog } from './AiProject';
 import { useT } from '../lib/i18n';
+import { averageProgress, planHealth, planState } from '../../shared/planStatus';
+import type { PlanState } from '../../shared/planStatus';
 import { fmtDate, projectName } from '../lib/format';
 import { spotlight, stagger } from '../lib/motion';
 import { Dialog, HealthBadge, Meter } from './ui';
@@ -26,7 +29,7 @@ export function parseLevel(path: string[]): Level {
   return { kind: 'root' };
 }
 
-const HEALTH_COLOR: Record<Health, string> = {
+export const HEALTH_COLOR: Record<Health, string> = {
   on_track: 'var(--ok)',
   at_risk: 'var(--warn)',
   off_track: 'var(--bad)',
@@ -37,6 +40,69 @@ const HEALTH_COLOR: Record<Health, string> = {
 /** The projects of the system under a set of plan projects. */
 export function projectsOf(inits: Initiative[], byId: Map<number, ProjectSummary>): ProjectSummary[] {
   return inits.flatMap((i) => i.projectIds.map((id) => byId.get(id)).filter((p): p is ProjectSummary => Boolean(p)));
+}
+
+export const STATE_COLOR: Record<PlanState, string> = {
+  closed: 'var(--ink-2)',
+  ongoing: 'var(--accent)',
+  waiting: 'var(--line-strong)',
+};
+
+/** Whether a plan project is closed, ongoing or not activated yet: from the projects that deliver it. */
+export function stateOf(it: Initiative, byId: Map<number, ProjectSummary>): PlanState {
+  return planState(projectsOf([it], byId));
+}
+
+export function healthOfPlan(it: Initiative, byId: Map<number, ProjectSummary>): Health {
+  return planHealth(projectsOf([it], byId).map((p) => p.health));
+}
+
+/**
+ * The plan with every project counted: a project added straight to a program, delivering none of its plan projects,
+ * stands as one of the program's projects (with a negative id). The figures read this; the lists of plan projects do not.
+ */
+export function withDirect(plan: Capability[], byId: Map<number, ProjectSummary>): Capability[] {
+  return plan.map((c) => ({ ...c, dimensions: c.dimensions.map((d) => ({ ...d, initiatives: [...d.initiatives, ...directOf([d], byId).map((p) => asUnit(p, d.id))] })) }));
+}
+
+/** The system's projects as one portfolio with no name, for those who see the projects and not the plan. */
+export function planOfProjects(projects: ProjectSummary[]): Capability[] {
+  return [{ id: 0, name: '', managerUserId: null, dimensions: [{ id: 0, capabilityId: 0, name: '', managerUserId: null, projectIds: [], initiatives: projects.map((p) => asUnit(p, 0)) }] }] as unknown as Capability[];
+}
+
+function asUnit(p: ProjectSummary, dimensionId: number): Initiative {
+  const none = { type: null, status: null, priority: null, owner: null, outcome: null, completionCriteria: null, outcomeKpi: null, baseline: null, target: null, startDate: null, targetCompletion: null, parentInitiative: null, dependency: null };
+  return { ...none, id: -p.id, dimensionId, name: p.name, projectIds: [p.id], managerUserId: p.managerId };
+}
+
+/** The page of a plan project, or of the project itself for one added straight to a program. */
+export const unitHref = (i: Initiative) => (i.id < 0 ? `#/projects/${-i.id}/plan` : `#/portfolio/i/${i.id}`);
+
+/** What a set of projects adds up to: the one count behind the cards, the summary and the dashboard. */
+export function tally(inits: Initiative[], byId: Map<number, ProjectSummary>, today: string) {
+  const of = (s: PlanState) => inits.filter((i) => stateOf(i, byId) === s);
+  const ongoing = of('ongoing');
+  const closed = of('closed').length;
+  const waiting = of('waiting').length;
+  const total = inits.length;
+  const activated = closed + ongoing.length;
+  const h = (x: Health) => ongoing.filter((i) => healthOfPlan(i, byId) === x).length;
+  return {
+    total,
+    activated,
+    closed,
+    ongoing: ongoing.length,
+    waiting,
+    pct: total ? Math.round((activated / total) * 100) : 0,
+    late: h('off_track'),
+    risk: h('at_risk'),
+    progress: averageProgress(ongoing.map((i) => projectsOf([i], byId)), today),
+  };
+}
+
+/** Who runs a plan project: the manager of its project, else the one it was given to. */
+export function pmOf(it: Initiative, byId: Map<number, ProjectSummary>): number | null {
+  return projectsOf([it], byId).find((p) => p.managerId)?.managerId ?? it.managerUserId;
 }
 
 /** The projects linked directly to a set of programs (projects of their own, delivering none of their plan projects). */
@@ -51,13 +117,23 @@ export function projectsAt(plan: Capability[], level: Level, byId: Map<number, P
   return [...projectsOf(initiativesAt(plan, level), byId), ...directOf(dims, byId)];
 }
 
+/** A portfolio's or a program's name with its level in front of it, as in "Portfolio: Growth Capability". */
+export function LevelName({ kind, name }: { kind: 'capability' | 'dimension'; name: string }) {
+  const { t } = useT();
+  return (
+    <>
+      <span className="level-kind">{t(kind === 'capability' ? 'levelPortfolio' : 'levelProgram')}</span> <bdi>{name}</bdi>
+    </>
+  );
+}
+
 /** Where the person is in the plan, as a trail of links. */
 export function Trail({ plan, level }: { plan: Capability[]; level: Level }) {
   const { t } = useT();
   const where = locate(plan, level);
-  const parts: { label: string; href: string }[] = [{ label: t('portfolio'), href: '#/portfolio' }];
-  if (where.capability) parts.push({ label: where.capability.name, href: `#/portfolio/c/${where.capability.id}` });
-  if (where.dimension) parts.push({ label: where.dimension.name, href: `#/portfolio/d/${where.dimension.id}` });
+  const parts: { label: ReactNode; href: string }[] = [{ label: t('groupHome'), href: '#/portfolio' }];
+  if (where.capability) parts.push({ label: <LevelName kind="capability" name={where.capability.name} />, href: `#/portfolio/c/${where.capability.id}` });
+  if (where.dimension) parts.push({ label: <LevelName kind="dimension" name={where.dimension.name} />, href: `#/portfolio/d/${where.dimension.id}` });
   if (where.initiative) parts.push({ label: where.initiative.name, href: `#/portfolio/i/${where.initiative.id}` });
   return (
     <nav className="plan-trail" aria-label={t('planTrail')}>
@@ -93,42 +169,70 @@ export function initiativesAt(plan: Capability[], level: Level): Initiative[] {
   return plan.flatMap((c) => c.dimensions.flatMap((d) => d.initiatives));
 }
 
-/** One card: a capability or a dimension, with how far its projects have got. */
-function GroupCard({ title, sub, inits, dims, byId, href, i }: { title: string; sub: string; inits: Initiative[]; dims: Dimension[]; byId: Map<number, ProjectSummary>; href: string; i: number }) {
+/** One card: a portfolio or a program, with its projects by where they stand, and how the ongoing ones perform. */
+function GroupCard({ title, sub, role, manager, inits, byId, href, i }: { title: string; sub?: string; role: string; manager: string | undefined; inits: Initiative[]; byId: Map<number, ProjectSummary>; href: string; i: number }) {
   const { t } = useT();
-  const projects = [...projectsOf(inits, byId), ...directOf(dims, byId)];
-  const started = inits.filter((x) => x.projectIds.some((id) => byId.has(id))).length;
-  const progress = projects.length ? Math.round(projects.reduce((s, p) => s + p.progress, 0) / projects.length) : 0;
-  const counts = (['on_track', 'at_risk', 'off_track', 'not_started', 'done'] as Health[]).map((h) => [h, projects.filter((p) => p.health === h).length] as const);
+  const { meta } = useApp();
+  const n = tally(inits, byId, meta.today);
+  const row = (label: string, value: number, color?: string) => (
+    <div>
+      <dt>
+        {color && <span className="ps-dot" style={{ background: color }} />}
+        {label}
+      </dt>
+      <dd className="num">{value}</dd>
+    </div>
+  );
   return (
     <a className="plan-card spotlight enter" href={href} style={stagger(i)} onPointerMove={spotlight}>
       <div className="plan-card-top">
         <strong className="plan-card-title">{title}</strong>
         <CaretRight size={16} aria-hidden className="plan-card-go" />
       </div>
-      <div className="muted plan-card-sub">{sub}</div>
-      <div className="plan-card-figures">
+      <div className="muted plan-card-sub">
+        {sub && <div>{sub}</div>}
         <div>
-          <span className="num plan-card-big">{started}</span>
-          <span className="muted">/{inits.length}</span>
-          <div className="muted plan-card-label">{t('planStarted')}</div>
-        </div>
-        <div>
-          <span className="num plan-card-big">{projects.length ? `${progress}%` : '-'}</span>
-          <div className="muted plan-card-label">{t('planProgress')}</div>
+          {role}: {manager ? <bdi className="plan-card-person">{manager}</bdi> : t('pp_notSet')}
         </div>
       </div>
-      {projects.length > 0 ? (
-        <div className="health-strip plan-card-strip" role="img" aria-label={counts.map(([h, n]) => `${t(`health_${h}`)} ${n}`).join(', ')}>
-          {counts
-            .filter(([, n]) => n > 0)
-            .map(([h, n]) => (
-              <span key={h} style={{ flex: n, background: HEALTH_COLOR[h] }} />
-            ))}
+      <div className="plan-card-main">
+        <div className="plan-card-pct">
+          <strong className="num">{n.pct}%</strong> {t('ps_activatedWord')}
         </div>
-      ) : (
-        <div className="plan-card-strip plan-card-empty muted">{t('planNotStarted')}</div>
-      )}
+        <div className="health-strip plan-card-strip" aria-hidden>
+          {n.closed > 0 && <span style={{ flex: n.closed, background: STATE_COLOR.closed }} />}
+          {n.ongoing > 0 && <span style={{ flex: n.ongoing, background: STATE_COLOR.ongoing }} />}
+          {n.waiting > 0 && <span style={{ flex: n.waiting, background: STATE_COLOR.waiting }} />}
+        </div>
+        <span className="how">{t('how_activated', { a: n.activated, b: n.total })}</span>
+      </div>
+      <dl className="plan-card-figures">
+        {row(t('ps_total'), n.total)}
+        {row(t('ps_activated'), n.activated)}
+        {row(t('ps_ongoing'), n.ongoing, STATE_COLOR.ongoing)}
+        {row(t('ps_closed'), n.closed, STATE_COLOR.closed)}
+        {row(t('ps_waiting'), n.waiting, STATE_COLOR.waiting)}
+      </dl>
+      <div className="plan-card-foot">
+        {n.ongoing > 0 ? (
+          <>
+            <div className="plan-card-health">
+              <span>
+                <span className="ps-dot" style={{ background: HEALTH_COLOR.off_track }} />
+                {t('ps_nDelayed', { n: n.late })}
+              </span>
+              <span>
+                <span className="ps-dot" style={{ background: HEALTH_COLOR.at_risk }} />
+                {t('ps_nAtRisk', { n: n.risk })}
+              </span>
+            </div>
+            <span>{t('ps_cardProgress', { n: n.progress.actual })}</span>
+            <span className="how">{t('how_progressShort', { n: n.ongoing })}</span>
+          </>
+        ) : (
+          <span className="how">{t('ps_noOngoing')}</span>
+        )}
+      </div>
     </a>
   );
 }
@@ -138,6 +242,7 @@ export function GroupGrid({ plan, level, byId, query }: { plan: Capability[]; le
   const { meta } = useApp();
   const { t } = useT();
   const q = query.trim().toLowerCase();
+  const nameOf = (id: number | null) => (id ? meta.users.find((u) => u.id === id)?.name : undefined);
   const hit = (name: string, inits: Initiative[]) => !q || name.toLowerCase().includes(q) || inits.some((i) => i.name.toLowerCase().includes(q));
   if (level.kind === 'root') {
     return (
@@ -146,7 +251,7 @@ export function GroupGrid({ plan, level, byId, query }: { plan: Capability[]; le
           .filter((c) => hit(c.name, c.dimensions.flatMap((d) => d.initiatives)))
           .map((c, i) => {
             const inits = c.dimensions.flatMap((d) => d.initiatives);
-            return <GroupCard key={c.id} i={i} title={c.name} sub={`${t('planCapabilitySub', { d: c.dimensions.length, p: inits.length })}${c.managerUserId ? ` · ${meta.users.find((u) => u.id === c.managerUserId)?.name ?? ''}` : ''}`} inits={inits} dims={c.dimensions} byId={byId} href={`#/portfolio/c/${c.id}`} />;
+            return <GroupCard key={c.id} i={i} title={c.name} sub={t('ps_nPrograms', { n: c.dimensions.length })} role={t('pp_portfolioManager')} manager={nameOf(c.managerUserId)} inits={inits} byId={byId} href={`#/portfolio/c/${c.id}`} />;
           })}
       </div>
     );
@@ -158,7 +263,7 @@ export function GroupGrid({ plan, level, byId, query }: { plan: Capability[]; le
       {cap.dimensions
         .filter((d) => hit(d.name, d.initiatives))
         .map((d, i) => (
-          <GroupCard key={d.id} i={i} title={d.name} sub={`${t('planDimensionSub', { p: d.initiatives.length })}${d.managerUserId ? ` · ${meta.users.find((u) => u.id === d.managerUserId)?.name ?? ''}` : ''}`} inits={d.initiatives} dims={[d]} byId={byId} href={`#/portfolio/d/${d.id}`} />
+          <GroupCard key={d.id} i={i} title={d.name} role={t('pp_programManager')} manager={nameOf(d.managerUserId)} inits={d.initiatives} byId={byId} href={`#/portfolio/d/${d.id}`} />
         ))}
     </div>
   );
@@ -262,7 +367,7 @@ const STARTERS = ['projects.start_plan', 'projects.edit_all', 'projects.create',
  */
 function AssignPm({ it, mayAssign, onChanged }: { it: Initiative; mayAssign: boolean; onChanged?: () => void }) {
   const { t } = useT();
-  const { meta } = useApp();
+  const { meta, userCan } = useApp();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const name = it.managerUserId ? (meta.users.find((u) => u.id === it.managerUserId)?.name ?? '') : '';
@@ -284,7 +389,7 @@ function AssignPm({ it, mayAssign, onChanged }: { it: Initiative; mayAssign: boo
       <option value="">{it.managerUserId ? t('planPmRemove') : t('planAssignPm')}</option>
       {meta.users
         // Only those who can start a project: project managers, department heads, the PMO.
-        .filter((u) => u.active && (u.id === it.managerUserId || STARTERS.some((p) => meta.roles.find((r) => r.id === u.roleId)?.permissions.includes(p))))
+        .filter((u) => u.active && (u.id === it.managerUserId || STARTERS.some((p) => userCan(u, p))))
         .sort((a, b) => a.name.localeCompare(b.name))
         .map((u) => (
           <option key={u.id} value={u.id}>

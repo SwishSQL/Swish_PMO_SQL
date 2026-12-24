@@ -101,6 +101,7 @@ export function CategoryCards({
               <i style={{ width: `${fill}%`, background: k === 'ms' ? 'var(--ink)' : BAR[worst] }} />
             </span>
             <span className="kpi-label">{sub}</span>
+            {k !== 'ms' && open.length > 0 && <span className="how">{t('how_progress', { n: open.length })}</span>}
           </button>
         );
       })}

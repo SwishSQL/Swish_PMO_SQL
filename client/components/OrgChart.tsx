@@ -4,7 +4,7 @@ import type { StaffMember } from '../../shared/types';
 import { api } from '../api';
 import { useApp, useLoad, useToast } from '../lib/app';
 import { useT } from '../lib/i18n';
-import { Dialog, Empty, ErrorState, Field, PageSkeleton } from './ui';
+import { Avatar, Dialog, Empty, ErrorState, Field, PageSkeleton } from './ui';
 import { LadderRoles } from './PlanManagers';
 
 // The org chart: each department's people as a reporting tree (head first), with a search across everyone. System
@@ -12,7 +12,7 @@ import { LadderRoles } from './PlanManagers';
 
 export function OrgChart({ editable }: { editable: boolean }) {
   const { t, lang } = useT();
-  const { meta } = useApp();
+  const { meta, user } = useApp();
   const { data, error, reload } = useLoad(() => api.get<StaffMember[]>('/api/staff'), [], 'staff');
   const [deptId, setDeptId] = useState<number | null>(null);
   const [query, setQuery] = useState('');
@@ -159,14 +159,18 @@ export function OrgChart({ editable }: { editable: boolean }) {
                   <div className="board-grid">
                     {board.map((p) => (
                       <div key={p.id} className="board-card">
-                        <span className="board-initials" aria-hidden>
-                          {p.name
-                            .split(/\s+/)
-                            .filter(Boolean)
-                            .map((w, i, a) => (i === 0 || i === a.length - 1 ? w[0] : ''))
-                            .join('')
-                            .toUpperCase()}
-                        </span>
+                        {user(p.userId)?.photo ? (
+                          <Avatar user={user(p.userId)} size="lg" />
+                        ) : (
+                          <span className="board-initials" aria-hidden>
+                            {p.name
+                              .split(/\s+/)
+                              .filter(Boolean)
+                              .map((w, i, a) => (i === 0 || i === a.length - 1 ? w[0] : ''))
+                              .join('')
+                              .toUpperCase()}
+                          </span>
+                        )}
                         <strong>{p.name}</strong>
                         <span>{p.boardTitle}</span>
                         {p.position && p.position !== p.boardTitle && <span className="board-role">{p.position}</span>}

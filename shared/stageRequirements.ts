@@ -1,9 +1,10 @@
 import { PROJECT_PHASES } from './phases';
 import type { ProjectPhase } from './phases';
 
-// What a new project must state, stage by stage, before it can be created: the same rules for the form, the
-// server and the AI assistant. A milestone in each stage is optional; one that is given must fall inside the
-// project's dates (see milestoneDateProblems).
+// What a new project must state before it can be created: the same rules for the form, the server and the AI
+// assistant. The basics name the departments that receive the outcome; each stage has its fields; Planning has the
+// Risk Register, with at least one risk. Milestones are planned after creation, in the Plan tab. (The server still
+// takes milestones sent with a new project, from an import or an older request; see milestoneDateProblems.)
 
 export type StageFieldKey =
   | 'objective'
@@ -13,7 +14,6 @@ export type StageFieldKey =
   | 'businessCase'
   | 'budget'
   | 'resources'
-  | 'riskPlan'
   | 'deliverables'
   | 'successMetric'
   | 'successTarget'
@@ -33,13 +33,12 @@ export const STAGE_FIELDS: Record<ProjectPhase, StageField[]> = {
     { key: 'objective', en: 'Goal', ar: 'الهدف', hintEn: 'What the project must achieve.', hintAr: 'ما يجب أن يحققه المشروع.' },
     { key: 'problemStatement', en: 'Problem statement', ar: 'المشكلة', hintEn: 'The problem or opportunity it addresses.', hintAr: 'المشكلة أو الفرصة التي يعالجها.' },
     { key: 'scope', en: 'High-level scope', ar: 'النطاق العام', hintEn: 'What is in, and what is out.', hintAr: 'ما يشمله المشروع وما لا يشمله.' },
-    { key: 'stakeholders', en: 'Key stakeholders', ar: 'أصحاب المصلحة', hintEn: 'Who is affected, who decides, who must be informed.', hintAr: 'من يتأثر، ومن يقرر، ومن يجب إبلاغه.' },
+    { key: 'stakeholders', en: 'Key stakeholders', ar: 'أصحاب المصلحة', hintEn: 'Who takes part, and who is kept informed.', hintAr: 'من يشارك في التنفيذ، ومن يُطلع على المشروع.' },
     { key: 'businessCase', en: 'Business case', ar: 'دراسة الجدوى', hintEn: 'Why it is worth doing: benefits against costs.', hintAr: 'لماذا يستحق التنفيذ: الفوائد مقابل التكلفة.' },
   ],
   Planning: [
     { key: 'budget', en: 'Budget estimate (KWD)', ar: 'الميزانية التقديرية (د.ك)', hintEn: 'The estimated cost; 0 if none.', hintAr: 'التكلفة التقديرية؛ 0 إن لم توجد.', number: true },
     { key: 'resources', en: 'Resource allocation', ar: 'توزيع الموارد', hintEn: 'People, teams, systems and suppliers needed.', hintAr: 'الأشخاص والفرق والأنظمة والموردون المطلوبون.' },
-    { key: 'riskPlan', en: 'Risk management strategy', ar: 'إدارة المخاطر', hintEn: 'The main risks and how they will be handled.', hintAr: 'أهم المخاطر وطريقة التعامل معها.' },
   ],
   Execution: [
     { key: 'deliverables', en: 'Key deliverables', ar: 'المخرجات الرئيسية', hintEn: 'What will be built or delivered.', hintAr: 'ما سيتم بناؤه أو تسليمه.' },
@@ -55,6 +54,43 @@ export const STAGE_FIELDS: Record<ProjectPhase, StageField[]> = {
 
 export const STAGE_FIELD_KEYS = Object.values(STAGE_FIELDS).flatMap((fs) => fs.map((f) => f.key));
 
+/** The PMO's risk management strategy: no longer asked of the project manager; projects that have one keep it. */
+export const RISK_PLAN_FIELD = { key: 'riskPlan', en: 'Risk management strategy', ar: 'إدارة المخاطر' } as const;
+
+// ---- Risk Register ------------------------------------------------------------
+
+export const RISK_LEVELS = ['low', 'medium', 'high'] as const;
+export type RiskLevel = (typeof RISK_LEVELS)[number];
+
+/** One line of a new project's Risk Register. */
+export interface RiskEntry {
+  title: string;
+  level: RiskLevel;
+  action: string;
+}
+
+/** The lines something was written on, trimmed; an empty line of the form counts for nothing. */
+export function riskEntries(v: unknown): RiskEntry[] {
+  if (!Array.isArray(v)) return [];
+  return v
+    .map((r: any) => ({
+      title: typeof r?.title === 'string' ? r.title.trim() : '',
+      level: (RISK_LEVELS as readonly string[]).includes(r?.level) ? (r.level as RiskLevel) : 'medium',
+      action: typeof r?.action === 'string' ? r.action.trim() : '',
+    }))
+    .filter((r) => r.title || r.action);
+}
+
+function riskProblems(v: unknown, lang: 'en' | 'ar'): string[] {
+  const rows = riskEntries(v);
+  if (!rows.length) return [lang === 'ar' ? 'سجل المخاطر: أضف خطرًا واحدًا على الأقل' : 'Risk Register: add at least one risk'];
+  return rows.some((r) => r.title.length < 3 || r.action.length < 3)
+    ? [lang === 'ar' ? 'سجل المخاطر: لكل خطر وصف وإجراء مطلوب' : 'Risk Register: every risk needs a description and an action']
+    : [];
+}
+
+// ---- What is missing ----------------------------------------------------------
+
 export interface NewProjectInput {
   startDate?: unknown;
   endDate?: unknown;
@@ -65,11 +101,23 @@ export interface NewProjectInput {
 const filled = (v: unknown, number?: boolean) =>
   number ? v !== '' && v !== null && v !== undefined && Number.isFinite(Number(v)) && Number(v) >= 0 : typeof v === 'string' && v.trim().length >= 3;
 
-/** What is still missing, stage by stage, in the language asked for; empty when the project may be created. */
-export function missingForCreation(b: NewProjectInput, lang: 'en' | 'ar' = 'en'): { phase: ProjectPhase; items: string[] }[] {
+/** Whether the departments that receive the outcome are named: one, several, or all of them. */
+export function hasBeneficiaries(b: { allDepartments?: unknown; departmentIds?: unknown }): boolean {
+  return b.allDepartments === true || (Array.isArray(b.departmentIds) && b.departmentIds.length > 0);
+}
+
+/**
+ * What is still missing, stage by stage, in the language asked for; empty when the project may be created.
+ * legacy: a request made before the Risk Register, which states a risk management strategy instead.
+ */
+export function missingForCreation(b: NewProjectInput, lang: 'en' | 'ar' = 'en', legacy = false): { phase: ProjectPhase; items: string[] }[] {
   const out: { phase: ProjectPhase; items: string[] }[] = [];
   for (const phase of PROJECT_PHASES) {
     const items = STAGE_FIELDS[phase].filter((f) => !filled(b[f.key], f.number)).map((f) => (lang === 'ar' ? f.ar : f.en));
+    if (phase === 'Planning') {
+      if (!legacy) items.push(...riskProblems(b.risks, lang));
+      else if (!filled(b.riskPlan)) items.push(RISK_PLAN_FIELD[lang]);
+    }
     if (items.length) out.push({ phase, items });
   }
   return out;

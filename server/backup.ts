@@ -16,12 +16,9 @@
 // the owner's setup link appears in the boot log, and the owner sends the rest
 // new links from Users & permissions.
 
-import { db } from './db';
+import { db, JSON_COLUMNS } from './db';
 
 const SKIP = new Set(['sessions']);
-
-/** Columns the driver would parse as JSON on the way out: read them under another name to keep the stored text. */
-const JSON_COLUMNS = new Set(['permissions', 'detail', 'data', 'areas', 'changes', 'snapshot', 'applied']);
 
 /** Parents before children, so foreign keys hold as rows go in. */
 function order(tables: string[], edges: { child: string; parent: string }[]): string[] {
@@ -95,6 +92,22 @@ function asciiJson(value: unknown): string {
   return JSON.stringify(value).replace(/[\u007f-￿]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`);
 }
 
+/** Rows in runs of about `limit` characters each (a longer row goes alone). */
+function bySize<T>(rows: T[], limit: number): T[][] {
+  const out: T[][] = [];
+  let size = limit;
+  for (const row of rows) {
+    const length = JSON.stringify(row).length;
+    if (size + length > limit) {
+      out.push([]);
+      size = 0;
+    }
+    out[out.length - 1].push(row);
+    size += length;
+  }
+  return out;
+}
+
 export async function buildBackup(): Promise<{ sql: string; counts: Record<string, number> }> {
   const { rows: tableRows } = await db.query<{ name: string }>(`SELECT t.name AS [name] FROM sys.tables t WHERE SCHEMA_NAME(t.schema_id) = 'dbo'`);
   const all = tableRows.map((r) => r.name);
@@ -133,14 +146,19 @@ export async function buildBackup(): Promise<{ sql: string; counts: Record<strin
     counts[table] = data.length;
     if (!data.length) continue;
 
-    const json = asciiJson(data);
     const list = cols.map((c) => ident(c.name)).join(', ');
     const select = cols.map((c) => (isBinary(c) ? `CONVERT(VARBINARY(MAX), ${ident(c.name)}, 2)` : ident(c.name))).join(', ');
     const withList = cols.map((c) => `${ident(c.name)} ${withType(c)} '$."${c.name}"'`).join(', ');
     const lines = [`-- ${table}: ${data.length} rows`];
-    for (let i = 0; i < json.length; i += 3000) lines.push(`${i === 0 ? 'SET @j = ' : 'SET @j = @j + '}${lit(json.slice(i, i + 3000))};`);
     if (identity) lines.push(`SET IDENTITY_INSERT ${full(table)} ON;`);
-    lines.push(`INSERT INTO ${full(table)} (${list}) SELECT ${select} FROM OPENJSON(@j) WITH (${withList});`);
+    // Files (photos, attachments) make the text long, and building it a line at a time slows down as it grows: such a
+    // table goes in pieces. A table whose rows point at each other stays whole, so no row arrives before its parent.
+    const pieces = cols.some(isBinary) && !edges.some((e) => e.child === table && e.parent === table) ? bySize(data, 200_000) : [data];
+    for (const piece of pieces) {
+      const json = asciiJson(piece);
+      for (let i = 0; i < json.length; i += 3000) lines.push(`${i === 0 ? 'SET @j = ' : 'SET @j = @j + '}${lit(json.slice(i, i + 3000))};`);
+      lines.push(`INSERT INTO ${full(table)} (${list}) SELECT ${select} FROM OPENJSON(@j) WITH (${withList});`);
+    }
     if (identity) {
       lines.push(`SET IDENTITY_INSERT ${full(table)} OFF;`);
       const max = Math.max(...data.map((r) => Number(r[identity.name])));

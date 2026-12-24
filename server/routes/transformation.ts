@@ -5,7 +5,7 @@ import { listProjects, logActivity } from '../service';
 import { importPlan, loadPlan, planLinks, readPlanWorkbook } from '../transformation';
 import { planScope } from '../planScope';
 import { notify } from '../notify';
-import { normalizePermissions } from '../../shared/permissions';
+import { permissionsOf } from '../roles';
 
 // The transformation plan on the Portfolio: Capability > Dimension > plan project > the system's projects.
 export const transformationRouter = Router();
@@ -96,12 +96,12 @@ transformationRouter.put(
     if (!can(req, 'projects.edit_all') && it.program_manager !== me && it.portfolio_manager !== me) {
       throw new HttpError(403, 'Only the PMO, or the manager of its program, gives a plan project to a project manager.');
     }
-    if (it.started) throw new HttpError(409, 'This plan project has already started: its project has an owner.');
+    if (it.started) throw new HttpError(409, 'This plan project has already started: its project has a project manager.');
     const userId = req.body?.userId ? Number(req.body.userId) : null;
     if (userId !== null) {
-      const { rows: u } = await db.query('SELECT u.id, r.permissions FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = $1 AND u.active = 1', [userId]);
+      const { rows: u } = await db.query('SELECT u.id FROM users u WHERE u.id = $1 AND u.active = 1', [userId]);
       if (!u[0]) throw new HttpError(400, 'Choose an active person.');
-      const perms = normalizePermissions(u[0].permissions);
+      const perms = await permissionsOf(db, userId);
       if (!['projects.start_plan', 'projects.edit_all', 'projects.create', 'projects.assign'].some((x) => perms.includes(x as any))) {
         throw new HttpError(400, 'This person cannot start projects. Give them the project manager role first.');
       }

@@ -3,7 +3,7 @@ import { HttpError } from './auth';
 import { date, optStr, str } from './validate';
 import { pushSuccessors } from './plan';
 import { resync } from './service';
-import { normalizePermissions } from '../shared/permissions';
+import { hasPermSql } from './visibility';
 import type { ChangeArea, ChangeRequest, ProposedChanges } from '../shared/types';
 
 // Change requests: the formal change process. A change to the scope, cost or schedule of a project is written on
@@ -159,8 +159,8 @@ export async function headOf(q: Queryable, projectId: number): Promise<number | 
 
 /** The accounts that give the PMO's final approval: the roles holding "changes.approve". */
 export async function changeApprovers(q: Queryable): Promise<number[]> {
-  const { rows } = await q.query('SELECT u.id, r.permissions FROM users u JOIN roles r ON r.id = u.role_id WHERE u.active = 1');
-  return rows.filter((r) => normalizePermissions(r.permissions).includes('changes.approve')).map((r) => r.id as number);
+  const { rows } = await q.query(`SELECT u.id FROM users u WHERE u.active = 1 AND ${hasPermSql('u', 'changes.approve')}`);
+  return rows.map((r) => r.id as number);
 }
 
 /**

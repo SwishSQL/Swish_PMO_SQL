@@ -10,7 +10,7 @@
 
 import './env';
 import { db, initDb } from './db';
-import { INVITE_DAYS, issueInvite } from './auth';
+import { endSessions, INVITE_DAYS, issueInvite } from './auth';
 import { setupLink } from './seed';
 
 async function main(): Promise<void> {
@@ -25,7 +25,7 @@ async function main(): Promise<void> {
       'UPDATE users SET password_hash = NULL, must_set_password = 1, temp_password = 0, temp_password_expires_at = NULL, temp_password_sent_at = NULL WHERE id = $1',
       [rows[0].id],
     );
-    await q.query('DELETE FROM sessions WHERE user_id = $1', [rows[0].id]);
+    await endSessions(q, rows[0].id, 'setup link issued from the command line');
     return (await issueInvite(q, rows[0].id, null)).token;
   });
   console.log(`Setup link for ${email} (valid ${INVITE_DAYS} days, one use):`);

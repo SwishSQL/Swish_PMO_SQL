@@ -72,8 +72,8 @@ environment variable.
   always PMO admin. The owner and the system admins the owner appoints are the
   only accounts that can create accounts, reset passwords and edit roles and
   permissions. No role can be given that power, not even PMO admin.
-- The owner adds people from **Users & permissions** with an email and a role,
-  never a password. Saving shows a **one-time setup link** (valid 7 days) to
+- The owner adds people from **Users & permissions** with an email, a company role and their system roles
+  (see "Company role and system roles" below), never a password. Saving shows a **one-time setup link** (valid 7 days) to
   send them on Teams or WhatsApp; opening it, they choose a password and type
   it twice. Knowing someone's email is not enough to claim an account: the
   sign-in form refuses accounts that are not set up. Only a SHA-256 of the
@@ -89,10 +89,10 @@ environment variable.
   `APP_URL` for a full address. If every admin is locked out, `npm run invite-link -- someone@swishhh.net`
   (run on the server, where `.env` points at the database) resets that account and
   prints a link.
-- Inside a project the chain is: **company owner -> department head -> project owner
-  -> employee** (see "Roles and hierarchy" below). The project owner (or the head
+- Inside a project the chain is: **company owner -> department head -> project manager
+  -> employee** (see "Roles and hierarchy" below). The project manager (or the head
   of its department, or the PMO) plans: adds, removes, orders and links tasks, gives
-  them out, and decides about the project itself (owner, team, stage, budget,
+  them out, and decides about the project itself (manager, team, stage, budget,
   quarter, department, priority, dates). Everyone else reports on the tasks given to
   them and sees only those. **Re-baseline** (replacing every original date) is the
   PMO's alone and needs a reason, kept in the activity log.
@@ -218,12 +218,11 @@ the Milestones page starts with 60 rows. Cold load 6.7 s to 3.1 s, first Milesto
 
 ## Dashboard and automatic flags
 
-The **Dashboard** (second item in the menu) is the weekly review in numbers: overdue,
-due in 7 days, **needs update**, **early warnings**, active projects by health, milestones
-due over the next four weeks, a "needs attention" list (worst first) and a project review
-table. Each tile opens the Milestones page on the same filter, with the same count.
-The flags come from the milestone itself, in one place (`shared/health.ts`), so the
-Dashboard, the Milestones page and the Excel export agree:
+The **Dashboard** (second item in the menu) is the health of the PMO, read from its projects with the same counts as the home page: where all
+projects stand, how the ongoing ones perform, what moved in a chosen period (this quarter to begin with), the quarterly trends, the
+portfolios compared, and the projects delayed or at risk. Those who see projects but not the plan get the same page over the projects.
+Projects linked to no portfolio are not in the figures; the PMO sees how many there are. Milestones are followed on their own page.
+The milestone flags come from the milestone itself, in one place (`shared/health.ts`), so the Milestones page and the Excel export agree:
 
 - **Overdue**: open and past its deadline.
 - **Needs update**: open and no report for more than 7 days (never reported counts).
@@ -233,6 +232,25 @@ Dashboard, the Milestones page and the Excel export agree:
 The 7 and 4 are the old tracker's defaults; they are the PMO's to confirm and change
 (`STALE_DAYS`, `WARNING_DAYS`). On the 13 Oct import it gives 157 needs-update, the same
 figure as the tracker. Late or missing escalations need escalation records, which are not built yet.
+
+## Executive report and Weekly Stand-up
+
+The **Executive report** is written for the chief executive and the board: the big picture of a period (this quarter
+unless changed), in two to three printed pages. It shows, in this order: the active projects and how many are on track,
+at risk or delayed, and the projects closed in the period (figures and a bar chart by status); the departments that
+carry projects and how many each has (a bar chart, coloured by status); **By department** (projects, active, closed,
+average progress against what was expected by today, and the overall status, which is the most serious one among the
+department's active projects); the **delayed projects** with their department, project manager and planned finish;
+the **project managers**, each with the projects they are responsible for; and the projects closed in the period.
+It has no milestone, task or weekly detail: that stays on the project pages, the Milestones page and the stand-up.
+Department names are the ones kept in Users & permissions > Departments; a name corrected there is corrected here
+and everywhere else. On paper it is A4, always light, without the screen's background.
+
+The **Weekly Stand-up** table has the project's **start date** and **end date**, the end date with how long is left
+("Ends in 3 weeks"), in amber within 14 days of the end and in red once it has passed. Every column can be made wider
+or narrower by dragging the edge of its heading (or with the arrow keys on that edge); the layout is kept for each
+person on their device (`client/lib/columnWidths.ts`) and "Reset column widths" brings the table's own layout back.
+The meeting mode shows the start and the finish of the project on screen as well.
 
 ## Excel export
 
@@ -260,6 +278,16 @@ Two layers:
    `sqlcmd -S <server> -d <database> -U <login> -b -i swish-pmo-backup-<date>.sql`.
    It replaces every row in one transaction. Every account then needs a new setup link (the owner's is in the start-up log).
 
+   A file downloaded from a version that failed with *Cannot insert the value NULL into column 'tours_seen'* holds all its
+   data: in it, add `AS JSON` after `[tours_seen] NVARCHAR(MAX) '$."tours_seen"'` and after
+   `[request] NVARCHAR(MAX) '$."request"'`, then run it again.
+
+## Profile photos
+
+Under **My account** (the name at the bottom of the sidebar) each person adds, places or removes their own photo. The page
+cuts it square and makes it small before sending it, so the original file's details (where and when it was taken) are not
+kept. The photo then shows wherever their initials did. It is kept in the database (`user_photos`), so backups hold it.
+
 ## Deploy (company server)
 
 See `docs/DEPLOY-IT.md`: the database and login, `npm ci`, `npm run build`, the `.env` settings, `npm start`, and how to move the
@@ -281,35 +309,104 @@ data of the PostgreSQL edition across once (`npm run migrate:from-postgres`).
 | `client/components/Gantt.tsx` | The plan editor. |
 | `client/pages/` | Portfolio, project, weekly review and meeting, report, my work, people. |
 
+## Company role and system roles
+
+A person's place in the company and what they do in the system are two separate fields, so one never hides the other:
+
+- **Company role**: one per person, or none (CEO, Board Member, General Manager, Chairman, Department head ...). A select in the
+  person's form. Stored in `users.company_role_id`.
+- **System / project roles**: as many as apply, as checkboxes (PMO admin, Project manager, Program manager, Team member ...).
+  Stored in `user_roles`.
+
+A person who is a department head and a project manager holds both, appears under both in every list and filter (the Users page
+has one line of filters for each kind, and the two can be combined), and may do what **all** their roles allow together (the view
+`dbo.user_perms`). Everyone needs at least one role of either kind; an account added with no role chosen starts as Team member.
+The owner and the system admins always hold PMO admin. Nobody changes their own roles, the owner apart: nobody else may change
+the owner's account, so the owner sets their own company role and further roles (PMO admin stays).
+
+Each role is of one kind, chosen under **Roles & permissions** (*Type of role*) and shown there in two groups. Changing a role's
+kind moves the people on it to the other field; a system role cannot become a company role while someone on it already has
+another company role. A role is deleted only when nobody holds it.
+
+**On existing data**: the first boot after this change sorts the existing roles once (`roles-split-1` in `server/seed.ts`).
+Company owner, Department head and Executive, and any role named CEO, Board Member, Chairman, General Manager or the like, become
+company roles; the rest stay system roles. "Company General Manager" is renamed **General Manager**. Each person keeps the
+one role they had, in the field of its kind, so nobody gains or loses a permission. Tick the further roles a person holds
+afterwards. `users.role_id` is kept as the person's first role for anything that still reads one role; the API still accepts a
+single `roleId`, which means that role and no other.
+
+**Going back to the version before this change** keeps accounts and teams readable: it reads `users.role_id` as the person's
+one role, and deleting an account still works. An account it adds, or a role it gives a person, is taken up at the next
+start of this version as that person's only role (the exception: someone with several system roles and neither a company
+role nor PMO admin, moved to another of those same roles, keeps them all). It does not know the project roles Team member
+and FYI: started with its own `sql/schema.sql` it turns them into its plain Member, and they stay that; started with this
+version's file (only the build rolled back) it keeps them, lets those people see and work in the project, and its Team tab
+does not save until they are given one of its own roles.
+
 ## Default roles
 
 Created on first boot and editable afterwards (except PMO admin).
 
-| Role | Starts with |
-| --- | --- |
-| PMO admin | Every permission. Locked. The only role that approves closing a project. |
-| Company owner | See every project, report and meetings (read only), and start a project in any department, which hands it to that department's head. |
-| Department head | Start projects in the departments they head, edit their projects, file weekly updates, see the report. |
-| Executive | See every project, run the review meeting, see the report. |
-| Project manager | The earlier role, kept: see every project, edit their own, file weekly updates, see the report. It can no longer start projects. |
-| Team member | Edit the projects they belong to (their own tasks, unless they own the project). |
+| Role | Kind | Starts with |
+| --- | --- | --- |
+| PMO admin | System | Every permission. Locked. The only role that approves closing a project. |
+| Company owner | Company | See every project, report and meetings (read only), and start a project in any department. |
+| Department head | Company | Start projects in the departments they head, edit their projects, file weekly updates, see the report. |
+| Executive | Company | See every project, run the review meeting, see the report. |
+| Project manager | System | Their own projects only: edit them, file weekly updates, see the report, and start a plan project nobody has started yet. |
+| Program manager | System | The same as Project manager to begin with; a role of its own so the two can be told apart and given different permissions. |
+| Team member | System | Edit the projects they belong to (their own tasks, unless they manage the project). |
 
 ## Roles and hierarchy
 
-Who does what is decided by a role (what a person can do anywhere) together with their place in each project
-(owner, team member) and in each department (head). So the same employee is the owner of one project and an
-ordinary team member in another.
+Who does what is decided by a person's roles (what they can do anywhere) together with their place in each project
+(project manager, team member) and in each department (head). So the same employee is the manager of one project and an
+ordinary team member in another. The system says **Project manager** everywhere; "project owner" is no longer used
+(the Excel export column is *Project Manager*, and the import reads either name).
 
 | Level | How they are set | What they do |
 | --- | --- | --- |
-| **Company owner** | The role *Company owner* | Sees everything. Cannot change anything. Starts a project in any department, which gives it to that department's head. |
-| **Department head** | The role *Department head*, plus the account chosen under Users & permissions -> Departments | Only a department head starts projects, and only in the departments they head. Sees every project of the department and runs it like its owner. Picks the project owner (any employee; themselves if they do not name one). |
-| **Project owner** | The person named as the project's owner (any employee) | Plans (tasks, order, links), gives tasks out, edits the project, files the weekly update, asks to close it. |
+| **Company owner** | The role *Company owner* | Sees everything. Cannot change anything. Starts a project in any department. Unless they name someone else the department's head manages it, because a project manager has to be able to edit the project. |
+| **Department head** | The role *Department head*, plus the account chosen under Users & permissions -> Departments | Only a department head starts projects, and only in the departments they head. Sees every project of the department and runs it like its manager. Picks the project manager (any employee; themselves if they do not name one). |
+| **Project manager** | The person named as the project's manager (any employee) | Plans (tasks, order, links), gives tasks out, edits the project, files the weekly update, asks to close it. |
 | **Employee** | A member of the project, and a task given to them | Sees and updates only the tasks given to them (progress, status, blocker, comment; a milestone date change waits for approval as before). Cannot add, remove, link or give out tasks. |
 
 Visibility follows the same lines: an employee's Milestones page, search, route map, My work and the project's plan
-show only their own tasks (with the phases above them). The owner, the department head, the PMO and the people
+show only their own tasks (with the phases above them). The project manager, the department head, the PMO and the people
 who see everything see whole plans.
+
+**Creating a project** (the form and the assistant ask the same things):
+
+- **Project manager**: the person who creates it, unless they choose someone else (a plan project already given to a
+  project manager defaults to that person). The **project department** is that manager's, filled in from their account; a
+  list appears only when the account has none, or for a head of several departments. Someone who may start a project but
+  edit none (the *Company owner* role on its own) chooses the manager.
+- **Beneficiary departments** (at least one, or *All departments*): the departments that will receive the outcome. Their
+  people, and their heads, see the project and its progress and change nothing; budget, resources, business case and risk
+  plan stay with those who run it.
+- **Sponsor**: the manager who authorized the project.
+- **Key stakeholders**: each person is a **Task assignee** (joins the team, sees the project once a task is theirs) or
+  **FYI** (sees it at once, changes nothing). Nobody is sent a notice that would open onto "no such project".
+- **Risk Register** (at least one): description, level (low, medium, high) and the action required. They land in the
+  project's *Risks & issues*. The *Risk management strategy* is the PMO's: it is no longer asked of a new project, and
+  what earlier projects state stays and is edited in the details.
+- **Milestones** are not part of creation: they are added in the **Plan** tab afterwards.
+- The **Name in Arabic** is no longer asked at creation; the field stays in the project details.
+
+The head of the department is still told when someone else starts a project there.
+
+**A person's role in a project** is set by the project manager in the **Team** tab, for that project only and whatever the
+person's company role is. It is chosen when the person is added and can be changed later:
+
+| Role in the project | What it means |
+| --- | --- |
+| **Team member** | Takes part in the project: sees it and works on what is given to them. The default. |
+| **Task assignee** | Is given particular tasks: sees the project once a task is theirs. A person given a task who is not on the team joins as this at once. |
+| **FYI** | Kept informed: sees the project's information and changes nothing in it. |
+
+Roles given before this change (Team lead, Subject matter expert, Stakeholder / Reviewer, PMO coordinator) stay where they
+are set and are no longer offered; the earlier "Member" is shown as Task assignee and behaves the same (the database
+still writes it `Member`, so an older version of the application reads every team as it did).
 
 **On existing data**: on the first boot after this change the old *Project manager* role loses "create projects"
 (once; later edits to roles are left alone), and a department head typed in the old tracker is linked to the
@@ -381,33 +478,32 @@ with that e-mail, stamps `last_login_at`, creates the same `pmo_session` cookie 
 ## The project assistant
 
 On the Portfolio page, a department head (or the company owner, or the PMO) can choose **Create with the assistant**
-and describe a project in a chat: "a new project called X in Supply Chain, from 1 November to the end of January,
-milestones: design, pilot, go live". The assistant (Claude, through the Anthropic API) fills in a **draft** beside the
-chat: name, department, owner, priority, dates, phases, milestones. It aims at a **complete** project (name, department, owner, dates,
-objective, sponsor, priority, phases, milestones): it fills in only what it was told and **asks** for the rest, a few questions at a
-time, listed under its reply, and a "Still needed" line above the draft checks the same list. It proposes dates or milestones only
-when asked to ("suggest", "you decide"), and says so in a yellow note. Follow-ups apply on top of the draft ("add a
-Testing milestone before go live"). Create stays available once the name, department and dates are there. Every field is editable by hand, and the hand edits travel with the next message.
+and describe a project in a chat: "a new project called X for Supply Chain, from 1 November to the end of January,
+to cut sorting time by half". The assistant (Claude, through the Anthropic API) fills in a **draft** beside the
+chat: name, project manager, beneficiary departments, priority, dates, what each stage states, key stakeholders and the Risk
+Register. It aims at a **complete** project: it fills in only what it was told and **asks** for the rest, a few questions at a
+time, listed under its reply, and a "Still needed" line above the draft checks the same list. It proposes dates or risks only
+when asked to ("suggest", "you decide"), and says so in a yellow note. Follow-ups apply on top of the draft. Create stays
+closed until nothing is needed. Every field is editable by hand, and the hand edits travel with the next message.
 
-The assistant **writes in English only** (reply, project name, milestones, notes), whatever the person types: Arabic input is understood and translated, and an Arabic project name the person gives is kept in the Arabic-name field. It runs on the fastest model (`claude-haiku-5-5`) with thinking off, low effort and a small output ceiling, because filling a form needs little reasoning and the waiting is the model writing; the chat shows the seconds waited, and every answer logs `[ai] <ms> model= in= out=` in the server log so the wait can be judged by numbers. If a request carries a setting the model rejects, the server asks again with the plain request. For more polish on unusual descriptions, `AI_MODEL=claude-sonnet-5-5` (or `claude-opus-5-5`) in `.env`, at the cost of speed.
+The assistant **writes in English only** (reply, project name, risks, notes), whatever the person types: Arabic input is understood and translated. It runs on the fastest model (`claude-haiku-5-5`) with thinking off, low effort and a small output ceiling, because filling a form needs little reasoning and the waiting is the model writing; the chat shows the seconds waited, and every answer logs `[ai] <ms> model= in= out=` in the server log so the wait can be judged by numbers. If a request carries a setting the model rejects, the server asks again with the plain request. For more polish on unusual descriptions, `AI_MODEL=claude-sonnet-5-5` (or `claude-opus-5-5`) in `.env`, at the cost of speed.
 
 **It only drafts.** Nothing exists until the person presses *Create the project*, which goes through the same creation
-as the manual form, with the same rules: only a department head starts a project in their own department, the owner
-defaults to the head, and so on. The chat endpoint (`POST /api/ai/project-draft`) offers the model only the departments
-that person may start a project in and the people by name (no emails), forces a fixed JSON answer
-(structured output), and cleans whatever comes back before the page sees it: unknown departments and people are
-dropped, dates are checked and kept inside the project window, and milestones are moved to working days (Friday,
-Saturday and the holidays under Calendar are skipped). Twenty requests per person in any ten minutes; a refused
-or cut-off answer shows a plain message and the form stays available.
+as the manual form, with the same rules: only a department head starts a project in their own department, the project
+manager is chosen as described above, and so on. The chat endpoint (`POST /api/ai/project-draft`) offers the model the departments
+and the people by name (no emails), forces a fixed JSON answer (structured output), and cleans whatever comes back before the
+page sees it: unknown departments and people are dropped, dates are checked, and a risk level that is not one of the three is
+read as medium. Twenty requests per person in any ten minutes; a refused or cut-off answer shows a plain message and the form
+stays available.
 
 **Switching it on**: set `ANTHROPIC_API_KEY` in `.env`. Without it the button is not shown and nothing else changes.
 `AI_MODEL` overrides the model (default `claude-haiku-5-5`). **What leaves the system**: only what the person types in
-the chat, the names of the allowed departments, the active people's names, today's date and the current draft.
+the chat, the names of the departments, the active people's names, today's date and the current draft.
 No projects, tasks or accounts are sent. Tests use a local stand-in for the API (no key, no network).
 
 ## Closing a project
 
-Nobody marks a project finished alone. The project owner (or the department head, or the PMO) opens the project
+Nobody marks a project finished alone. The project manager (or the department head, or the PMO) opens the project
 and chooses **Request closure** with a note on what was delivered. The request waits, shown on the project and,
 to people who approve, on top of the Dashboard. A **PMO admin** (anyone whose role holds *Approve project
 closure*, which only PMO admin has by default) approves or rejects, with an optional reason:
@@ -454,26 +550,32 @@ Same allowance as the other assistants. The answer is only as good as what peopl
 ## Import a ready plan
 
 **Create with the assistant** takes a pasted plan as well as a description: rows copied from an email, a Word or Excel table or
-a list, in English or Arabic, up to 20000 characters. Each row becomes a milestone with its finish date (day-first dates in any
-style; a date with no year is the next one; a Friday, a Saturday or a holiday moves to a working day), the project's name and window
-come from the plan when the person gave none, and rows with no date are left empty and named in the notes, never invented. The result is
-the same editable draft as before: nothing exists until the person presses Create.
+a list, in English or Arabic, up to 20000 characters. The project's name, dates, manager, deliverables and risks come from it;
+its rows are not turned into milestones (they are added in the Plan tab, where a plan can also be imported). The result is the
+same editable draft as before: nothing exists until the person presses Create.
 
-## Saving a new project as a draft
+## Nothing typed is lost
 
-**Save as draft** in the New project form (and in the assistant) keeps the project half filled; only its name is needed. Closing the
-form with changes offers to save too. **My drafts**, at the top of the Portfolio, lists them: *Continue* opens the form where it was
-left, *Delete* removes one. A draft from the assistant opens in the form, without the chat.
+The New project form and the assistant **save themselves** to *My drafts* a moment after each change, once the project has a
+name; the footer says when. While the server cannot be reached the work is kept on that device (7 days) and sent when it can
+be, or offered back the next time the form opens. **Save as draft** saves at once. **My drafts**, at the top of the Portfolio,
+lists them: *Continue* opens the form where it was left, *Delete* removes one. A draft from the assistant opens in the form,
+without the chat.
 
 A draft is not a project: it has no code, is in no list, figure or report, tells nobody (an @name in it included) and does not hold
 the plan project it was started from. Only the person who wrote it sees it, up to 50 each. Who may create the project, and whether it
 is complete, is checked when it is created; the draft goes with that same save, or when a program manager's request is sent to the PMO.
 Kept in `project_drafts`; API: `/api/project-drafts`, and `draftId` on `POST /api/projects`.
 
+**Sessions.** A sign-in lasts 14 days from its last use and at most 30 days from signing in. When it ends while the app is
+open, the page stays exactly as it is and asks for the sign-in over it. A failed read (the server restarting, the network
+gone) signs nobody out. The server log says why a session ended, in lines starting `[session]` (expired, signed out,
+password changed or reset, account switched off).
+
 ## Emails about work given to you
 
 When mail is set up, three notifications are also sent by email, in English and Arabic, with a button that opens the
-project (or the task): **you are made the owner of a project** (at creation, or when the owner is changed), **a task is
+project (or the task): **you are made the manager of a project** (at creation, or when the manager is changed), **a task is
 given to you**, and **a project is started in the department you head**. The email is sent after the request has answered and never holds
 it up: if it cannot be sent, the in-app notification is still there and the failure is logged (`[mail] could not send ...`). Nobody is
 emailed about their own action. Each person can switch these emails off in the notifications panel (**Also email me when work is given
@@ -576,8 +678,22 @@ Projects): **Capability → Dimension → plan project → the projects of the s
 7 capabilities as cards (how many of their plan projects have started, the progress and health of their projects); a capability shows
 its dimensions; a dimension lists its plan projects, each with the projects linked under it; a plan project shows the workbook's
 columns (type, status, priority, owner, outcome, completion criteria, KPI, baseline, target, dates, parent initiative, dependency) and its
-projects. A trail at the top leads back. The figures and the route map / list below always cover the level on screen (the route map shows
+projects. A trail at the top leads back. The home page is titled **SWiSH Group PMO** (the sidebar still says Portfolio),
+a capability **Portfolio: name** and a dimension **Program: name**. The figures and the route map / list below always cover the level on screen (the route map shows
 two months back and four ahead).
+
+The figures on top count **every project** of the level (`shared/planStatus.ts`): **Total** (the plan projects, and the projects added straight
+to a program), **Activated** (a project manager is assigned and the project is created in the system), and of those **Closed** (every project
+delivering it is closed) and **Ongoing**. The rest are **to start later**. Under them, how the ongoing ones perform: status, average progress
+against expected, what starts and finishes in 90 days. A project counts from the day it is created: one with a start date to come has its own
+status, is never late, and counts as 0% in both the progress and what is expected by today. Under every percentage is a line saying what it is
+made of. The cards show the same figures per portfolio and program, the percentage being activated out of total. A figure opens the list of its projects.
+
+**Quarterly trends** (`shared/quarters.ts`; the home page, each portfolio and each program, for those who oversee the plan, and the Dashboard)
+shows the projects worked on, started and closed in each quarter, the planned starts of the next two, and how many were delayed or at risk
+at its end (today's status; for past quarters the last weekly report, `GET /api/updates/health`), and compares any two quarters. A project
+counts from its start date to the day its closure was approved; one closed before the system recorded that day takes its planned finish, and
+the page says how many do.
 
 - **The plan** lives in `capabilities`, `dimensions` and `initiatives`, seeded on first boot from `server/seeds/transformation-plan.json`
   (the V2 workbook: 7 capabilities, 58 dimensions, 172 plan projects). The PMO loads a new version of the workbook with **Update from
