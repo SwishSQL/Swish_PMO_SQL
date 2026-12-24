@@ -1,5 +1,10 @@
 // What a role can do. Roles are rows in the database and the PMO edits them
 // from the Users & permissions screen. Only this catalogue lives in code.
+//
+// A role is of one of two kinds. A company role is the person's position in the company (CEO, board member,
+// department head...): a person holds one at most. A system role is a responsibility inside the system and its
+// projects (PMO admin, project manager, program manager, team member): a person holds as many as they carry.
+// What a person may do is everything their roles allow together, so one role never takes away what another gives.
 
 export const PERMISSIONS = [
   { key: 'projects.view_all', group: 'projects' },
@@ -25,21 +30,27 @@ export const PERMISSION_KEYS: Permission[] = PERMISSIONS.map((p) => p.key);
 /** Those who file updates, run the meeting or oversee projects: the Weekly Stand-up and the Dashboard are theirs. A team member reports through their milestones instead. */
 export const LEADS_PROJECTS: Permission[] = ['updates.write', 'meeting.run', 'projects.view_all', 'projects.edit_all'];
 
+export const ROLE_KINDS = ['company', 'system'] as const;
+export type RoleKind = (typeof ROLE_KINDS)[number];
+
 export const ADMIN_ROLE_ID = 'admin';
+/** The system role a new account starts with when none is chosen. */
+export const MEMBER_ROLE_ID = 'member';
 export const COMPANY_DOMAIN = '@swishhh.net';
 
 /** Shortest password accepted, the same rule as the old Execution Framework tracker. */
 export const MIN_PASSWORD = 10;
 
 /** Roles created on first boot. All but Admin can be edited or removed later. */
-export const DEFAULT_ROLES: { id: string; name: string; nameAr: string; permissions: Permission[] }[] = [
-  { id: ADMIN_ROLE_ID, name: 'PMO admin', nameAr: 'مسؤول PMO', permissions: PERMISSION_KEYS },
+export const DEFAULT_ROLES: { id: string; name: string; nameAr: string; kind: RoleKind; permissions: Permission[] }[] = [
+  { id: ADMIN_ROLE_ID, name: 'PMO admin', nameAr: 'مسؤول PMO', kind: 'system', permissions: PERMISSION_KEYS },
   // The company owner sees everything and hands a project to a department head (by creating it in
   // that department); the head then runs it with a project owner of their choice.
   {
     id: 'company_owner',
     name: 'Company owner',
     nameAr: 'مالك الشركة',
+    kind: 'company',
     permissions: ['projects.view_all', 'projects.assign', 'meeting.run', 'report.view'],
   },
   // Only a department head starts projects, and only in the departments they head (Departments tab).
@@ -47,24 +58,44 @@ export const DEFAULT_ROLES: { id: string; name: string; nameAr: string; permissi
     id: 'dept_head',
     name: 'Department head',
     nameAr: 'رئيس إدارة',
+    kind: 'company',
     permissions: ['projects.create', 'projects.edit_own', 'updates.write', 'report.view'],
   },
   {
     id: 'executive',
     name: 'Executive',
     nameAr: 'تنفيذي',
+    kind: 'company',
     permissions: ['projects.view_all', 'meeting.run', 'report.view'],
   },
   {
     id: 'pm',
     name: 'Project manager',
     nameAr: 'مدير مشروع',
+    kind: 'system',
     // Their own projects only (those they run or work on): the whole portfolio is for the PMO and executives.
     // They start a project from a plan project nobody has started yet, and run it.
     permissions: ['projects.edit_own', 'projects.start_plan', 'updates.write', 'report.view'],
   },
-  { id: 'member', name: 'Team member', nameAr: 'عضو فريق', permissions: ['projects.edit_own'] },
+  // Watches the programs given to them in the plan (Portfolio, Managers) and runs projects like a project manager.
+  {
+    id: 'program_manager',
+    name: 'Program manager',
+    nameAr: 'مدير برنامج',
+    kind: 'system',
+    permissions: ['projects.edit_own', 'projects.start_plan', 'updates.write', 'report.view'],
+  },
+  { id: MEMBER_ROLE_ID, name: 'Team member', nameAr: 'عضو فريق', kind: 'system', permissions: ['projects.edit_own'] },
 ];
+
+/** Names (lower case) of the roles that are positions in the company: an existing system is sorted by them once. */
+export const COMPANY_ROLE_NAMES = ['ceo', 'chief executive officer', 'board member', 'chairman', 'company general manager', 'general manager', 'department head', 'executive', 'company owner'];
+export const COMPANY_ROLE_IDS = ['company_owner', 'dept_head', 'executive'];
+
+/** A comma-separated list of permissions, as the server reads it for one person (all their roles together). */
+export function permissionsFromList(list: unknown): Permission[] {
+  return normalizePermissions(String(list ?? '').split(',').filter(Boolean));
+}
 
 export function normalizePermissions(raw: unknown): Permission[] {
   const list = typeof raw === 'string' ? safeParse(raw) : raw;

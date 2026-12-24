@@ -1,14 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { CountUp, EASE_OUT, stagger } from '../lib/motion';
-import { ArrowRight, ArrowSquareOut, CaretLeft, CaretRight, PencilSimple, Presentation, X } from '@phosphor-icons/react';
+import { ArrowRight, ArrowsHorizontal, ArrowSquareOut, CaretLeft, CaretRight, PencilSimple, Presentation, X } from '@phosphor-icons/react';
 import type { Health, MeetingNote, NoteKind, ProjectSummary, StatusUpdate } from '../../shared/types';
-import { addDays, weekStart } from '../../shared/dates';
+import { addDays, diffDays, weekStart } from '../../shared/dates';
 import { expectedProgress } from '../../shared/schedule';
 import { api } from '../api';
 import { navigate, useApp, useLoad, useToast } from '../lib/app';
 import { useT } from '../lib/i18n';
-import { deptName, fmtDate, fmtDateTime, projectName } from '../lib/format';
+import type { Key } from '../lib/i18n';
+import { useColumnWidths } from '../lib/columnWidths';
+import { deptName, fmtDate, fmtDateTime, projectName, timeAway } from '../lib/format';
 import { UpdateDialog } from '../components/UpdateDialog';
 import { MeetingBrief } from '../components/MeetingBrief';
 import { deptColor, Empty, ErrorState, HealthBadge, HealthIcon, Meter, PageSkeleton, Person, Segmented } from '../components/ui';
@@ -19,6 +21,22 @@ interface WeekData {
   updates: StatusUpdate[];
   previous: StatusUpdate[];
 }
+
+// The columns of the stand-up table, in order. Each can be made wider or narrower; the action at the end of a row
+// is not one of them and keeps the room that remains.
+const COLUMNS = ['project', 'manager', 'start', 'end', 'health', 'progress', 'decisions', 'status'] as const;
+const HEADING: Record<(typeof COLUMNS)[number], Key> = {
+  project: 'project',
+  manager: 'manager',
+  start: 'su_start',
+  end: 'su_end',
+  health: 'health',
+  progress: 'progress',
+  decisions: 'decisions',
+  status: 'status',
+};
+/** An end date this close is worth a second look. */
+const NEAR_END_DAYS = 14;
 
 const RANK: Record<Health, number> = { off_track: 0, at_risk: 1, not_started: 3, on_track: 2, done: 4 };
 
@@ -35,6 +53,7 @@ export function WeeklyReview({ meeting }: { meeting: boolean }) {
   const [writing, setWriting] = useState<ProjectSummary | null>(null);
   const projects = useLoad(() => api.get<ProjectSummary[]>(`/api/projects?quarter=${quarterId ?? ''}`), [quarterId], 'projects-quarter');
   const updates = useLoad(() => api.get<WeekData>(`/api/updates?week=${week}`), [week]);
+  const cols = useColumnWidths(`pmo.cols.standup.${meta.me.id}`, COLUMNS);
 
   const goWeek = (w: string) => {
     setWeek(w);
@@ -103,16 +122,36 @@ export function WeeklyReview({ meeting }: { meeting: boolean }) {
           <Empty title={t('noProjectsTitle')} />
         </div>
       ) : (
-        <div className="panel table-wrap">
-          <table className="table">
+        <div className="panel">
+          <div className="table-wrap">
+          <table
+            className={`table su-table${cols.widths ? ' is-sized' : ''}`}
+            ref={cols.table}
+            style={cols.total ? { width: `max(100%, ${cols.total}px)` } : undefined}
+          >
+            {cols.widths && (
+              <colgroup>
+                {COLUMNS.map((id) => (
+                  <col key={id} style={{ width: cols.widths![id] }} />
+                ))}
+                <col />
+              </colgroup>
+            )}
             <thead>
               <tr>
-                <th>{t('project')}</th>
-                <th>{t('manager')}</th>
-                <th>{t('health')}</th>
-                <th>{t('progress')}</th>
-                <th>{t('decisions')}</th>
-                <th>{t('status')}</th>
+                {COLUMNS.map((id) => (
+                  <th key={id}>
+                    <span className="su-th">{t(HEADING[id])}</span>
+                    <button
+                      type="button"
+                      className={`col-resize${cols.dragging === id ? ' is-on' : ''}`}
+                      aria-label={t('su_resize', { col: t(HEADING[id]) })}
+                      title={t('su_resize', { col: t(HEADING[id]) })}
+                      onPointerDown={(e) => cols.begin(id, e)}
+                      onKeyDown={(e) => cols.onKey(id, e)}
+                    />
+                  </th>
+                ))}
                 <th />
               </tr>
             </thead>
@@ -120,6 +159,9 @@ export function WeeklyReview({ meeting }: { meeting: boolean }) {
               {rows.map(({ p, u, prev }, i) => {
                 const d = meta.departments.find((x) => x.id === p.departmentId);
                 const delta = u && prev ? u.progress - prev.progress : null;
+                // How long is left, read against today whichever week is shown.
+                const past = p.endDate < meta.today;
+                const near = !past && diffDays(meta.today, p.endDate) <= NEAR_END_DAYS;
                 return (
                   <tr key={p.id} className="enter" style={stagger(i)}>
                     <td>
@@ -133,6 +175,18 @@ export function WeeklyReview({ meeting }: { meeting: boolean }) {
                     </td>
                     <td>
                       <Person user={user(p.managerId)} name={p.managerName} />
+                    </td>
+                    <td data-sort={p.startDate}>
+                      <span className="su-date">
+                        <span className="num">{fmtDate(p.startDate, lang, true)}</span>
+                        {p.startDate > meta.today && <small>{t('su_startsIn', { when: timeAway(p.startDate, meta.today, lang) })}</small>}
+                      </span>
+                    </td>
+                    <td data-sort={p.endDate}>
+                      <span className="su-date">
+                        <span className="num">{fmtDate(p.endDate, lang, true)}</span>
+                        <small className={past ? 'is-past' : near ? 'is-near' : undefined}>{t(past ? 'su_ended' : 'su_endsIn', { when: timeAway(p.endDate, meta.today, lang) })}</small>
+                      </span>
                     </td>
                     <td>
                       {u ? (
@@ -169,8 +223,9 @@ export function WeeklyReview({ meeting }: { meeting: boolean }) {
                     </td>
                     <td>
                       {u ? (
-                        <span className="ink-2" style={{ fontSize: 13, whiteSpace: 'nowrap' }}>
-                          {t('filed')} {fmtDateTime(u.submittedAt, lang)}
+                        <span className="su-date">
+                          <span className="ink-2">{t('filed')}</span>
+                          <small>{fmtDateTime(u.submittedAt, lang)}</small>
                         </span>
                       ) : (
                         <span className="pill h-at_risk">{t('pending')}</span>
@@ -189,6 +244,18 @@ export function WeeklyReview({ meeting }: { meeting: boolean }) {
               })}
             </tbody>
           </table>
+          </div>
+          <div className="table-foot">
+            <span>
+              <ArrowsHorizontal size={15} aria-hidden />
+              {t('su_colsHint')}
+            </span>
+            {cols.widths && (
+              <button type="button" className="btn btn-ghost btn-sm" onClick={cols.reset}>
+                {t('su_colsReset')}
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -385,13 +452,23 @@ function Meeting({
               </span>
             </div>
             <div className="mt-kpi">
+              <span className="mt-kpi-label">{t('start')}</span>
+              <span className="mt-kpi-value num">{fmtDate(p.startDate, lang, true)}</span>
+              <span className="mt-kpi-note">{t(p.startDate > meta.today ? 'su_startsIn' : 'su_started', { when: timeAway(p.startDate, meta.today, lang) })}</span>
+            </div>
+            <div className="mt-kpi">
               <span className="mt-kpi-label">{t('finish')}</span>
               <span className="mt-kpi-value num" style={{ color: p.health !== 'done' && p.endDate < meta.today ? 'var(--bad)' : undefined }}>
                 {fmtDate(p.endDate, lang, true)}
               </span>
-              <span className="mt-kpi-note" style={{ color: (p.baselineSlip ?? 0) > 0 ? 'var(--bad)' : undefined }}>
-                {p.baselineFinish && p.baselineSlip ? t('movedFrom', { d: fmtDate(p.baselineFinish, lang) }) : ' '}
+              <span className="mt-kpi-note" style={{ color: p.health !== 'done' && p.endDate < meta.today ? 'var(--bad)' : undefined }}>
+                {t(p.endDate < meta.today ? 'su_ended' : 'su_endsIn', { when: timeAway(p.endDate, meta.today, lang) })}
               </span>
+              {p.baselineFinish && p.baselineSlip ? (
+                <span className="mt-kpi-note" style={{ color: 'var(--bad)' }}>
+                  {t('movedFrom', { d: fmtDate(p.baselineFinish, lang) })}
+                </span>
+              ) : null}
             </div>
             <div className="mt-kpi mt-kpi-wide">
               <span className="mt-kpi-label">{t('nextMilestone')}</span>

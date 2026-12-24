@@ -4,7 +4,7 @@
 import { db } from './db';
 import { INVITE_DAYS, issueInvite } from './auth';
 import { ownerEmails, ownerName } from './ownerEmails';
-import { ADMIN_ROLE_ID, COMPANY_DOMAIN, DEFAULT_ROLES, isCompanyEmail } from '../shared/permissions';
+import { ADMIN_ROLE_ID, COMPANY_DOMAIN, COMPANY_ROLE_IDS, COMPANY_ROLE_NAMES, DEFAULT_ROLES, isCompanyEmail } from '../shared/permissions';
 import { quarterRange, todayIso } from '../shared/dates';
 
 /** The tracker's categories are the company's own grouping: they become the departments. */
@@ -49,12 +49,13 @@ export async function seedReference(): Promise<void> {
     const isAdmin = r.id === ADMIN_ROLE_ID;
     await db.query(
       isAdmin
-        ? `UPDATE roles SET permissions = $4, protected = 1 WHERE id = $1;
-           IF @@ROWCOUNT = 0 INSERT INTO roles (id, name, name_ar, permissions, protected) VALUES ($1, $2, $3, $4, 1)`
-        : `INSERT INTO roles (id, name, name_ar, permissions, protected) SELECT $1, $2, $3, $4, 0 WHERE NOT EXISTS (SELECT 1 FROM roles WHERE id = $1)`,
-      [r.id, r.name, r.nameAr, JSON.stringify(r.permissions)],
+        ? `UPDATE roles SET permissions = $4, protected = 1, kind = $5 WHERE id = $1;
+           IF @@ROWCOUNT = 0 INSERT INTO roles (id, name, name_ar, permissions, protected, kind) VALUES ($1, $2, $3, $4, 1, $5)`
+        : `INSERT INTO roles (id, name, name_ar, permissions, protected, kind) SELECT $1, $2, $3, $4, 0, $5 WHERE NOT EXISTS (SELECT 1 FROM roles WHERE id = $1)`,
+      [r.id, r.name, r.nameAr, JSON.stringify(r.permissions), r.kind],
     );
   }
+  await splitRoles();
 
   // Hierarchy change (2026-10): only department heads start projects, so the old Project manager role
   // stops being able to. Done once: after that the owner's edits to roles are left alone.
@@ -97,6 +98,63 @@ export async function seedReference(): Promise<void> {
   for (const owner of owners) await seedOwner(owner);
 }
 
+/**
+ * A person's position in the company and what they do in the system are two things (2026-12). On a system from
+ * before, where each person had one role:
+ *  - once, the roles that are positions (CEO, board member, chairman, general manager, department head...) are marked
+ *    as company roles, and "Company General Manager" is renamed "General Manager". After that the kind of a role is
+ *    the PMO's to change (Roles & permissions);
+ *  - at every start, a person whose single role of before (users.role_id) is not what this version would have
+ *    written for the roles they hold (saveRoles in server/roles.ts: PMO admin if they hold it, else their company
+ *    role, else one of their system roles) gets that role and no other: as their company role when it is a
+ *    position, among their system roles otherwise. On a system from before that is everyone, and nobody gains or
+ *    loses a permission by it. Afterwards it is an account that an older version of the application added or gave
+ *    another role, a PMO admin it took the role from included.
+ */
+async function splitRoles(): Promise<void> {
+  await db.tx(async (q) => {
+    const { rows: first } = await q.query(`INSERT INTO schema_flags (name) OUTPUT INSERTED.name SELECT 'roles-split-1' WHERE NOT EXISTS (SELECT 1 FROM schema_flags WHERE name = 'roles-split-1')`);
+    if (!first.length) return;
+    await q.query(
+      `UPDATE roles SET kind = 'company'
+        WHERE protected = 0 AND (id IN (SELECT value FROM OPENJSON($1)) OR LOWER(LTRIM(RTRIM(name))) IN (SELECT value FROM OPENJSON($2)))`,
+      [COMPANY_ROLE_IDS, COMPANY_ROLE_NAMES],
+    );
+    await q.query(
+      `UPDATE roles SET name = 'General Manager',
+              name_ar = CASE WHEN LTRIM(RTRIM(name_ar)) = N'' OR (name_ar LIKE N'%عام%' AND name_ar LIKE N'%شرك%') THEN N'المدير العام' ELSE name_ar END
+        WHERE LOWER(LTRIM(RTRIM(name))) = 'company general manager'`,
+    );
+  });
+  await db.tx(async (q) => {
+    const { rows } = await q.query(
+      `SELECT u.id FROM users u
+        WHERE 0 = CASE
+          WHEN EXISTS (SELECT 1 FROM user_roles a WHERE a.user_id = u.id AND a.role_id = $1) THEN IIF(u.role_id = $1, 1, 0)
+          WHEN u.company_role_id IS NOT NULL THEN IIF(u.role_id = u.company_role_id, 1, 0)
+          WHEN EXISTS (SELECT 1 FROM user_roles x WHERE x.user_id = u.id AND x.role_id = u.role_id) THEN 1
+          ELSE 0 END`,
+      [ADMIN_ROLE_ID],
+    );
+    if (!rows.length) return;
+    const ids = rows.map((r) => r.id as number);
+    await q.query('DELETE FROM user_roles WHERE user_id IN (SELECT value FROM OPENJSON($1))', [ids]);
+    await q.query(
+      `UPDATE u SET company_role_id = CASE WHEN r.kind = 'company' THEN u.role_id END
+         FROM users u JOIN roles r ON r.id = u.role_id
+        WHERE u.id IN (SELECT value FROM OPENJSON($1))`,
+      [ids],
+    );
+    await q.query(
+      `INSERT INTO user_roles (user_id, role_id)
+       SELECT u.id, u.role_id FROM users u JOIN roles r ON r.id = u.role_id AND r.kind = 'system'
+        WHERE u.id IN (SELECT value FROM OPENJSON($1))`,
+      [ids],
+    );
+    console.log(`[seed] Roles: ${ids.length} account(s) now hold the single role recorded for them (a system from before, or an account an older version added or changed).`);
+  });
+}
+
 async function seedOwner(owner: string): Promise<void> {
   if (!isCompanyEmail(owner)) {
     console.warn(`[seed] OWNER_EMAIL must be a ${COMPANY_DOMAIN} address. No account was created for ${owner}.`);
@@ -111,6 +169,10 @@ async function seedOwner(owner: string): Promise<void> {
       `INSERT INTO users (email, name, role_id, title, must_set_password) OUTPUT INSERTED.id, INSERTED.must_set_password, CAST(1 AS BIT) AS inserted VALUES ($1, $2, $3, 'System owner', 1)`,
       [owner, ownerName(owner), ADMIN_ROLE_ID],
     ));
+  }
+  // PMO admin is always among the owner's system roles.
+  if (rows[0]) {
+    await db.query(`INSERT INTO user_roles (user_id, role_id) SELECT $1, $2 WHERE NOT EXISTS (SELECT 1 FROM user_roles WHERE user_id = $1 AND role_id = $2)`, [rows[0].id, ADMIN_ROLE_ID]);
   }
   if (rows[0]?.inserted) console.log(`[seed] Added owner ${owner}.`);
   if (rows[0]?.must_set_password) {

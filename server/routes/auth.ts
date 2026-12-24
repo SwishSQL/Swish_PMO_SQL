@@ -5,6 +5,10 @@ import {
   SESSION_COOKIE,
   createSession,
   destroySession,
+  endSessions,
+  logSession,
+  sessionCookie,
+  sessionRef,
   hashPassword,
   hashToken,
   requireAuth,
@@ -13,6 +17,7 @@ import {
   HttpError,
 } from '../auth';
 import { mapUser } from '../mappers';
+import { userRow } from '../roles';
 import { str } from '../validate';
 import { isCompanyEmail, COMPANY_DOMAIN, MIN_PASSWORD } from '../../shared/permissions';
 import { logActivity } from '../service';
@@ -92,8 +97,9 @@ authRouter.post(
     failures.delete(key);
     await db.query('UPDATE users SET last_login_at = SYSDATETIMEOFFSET() WHERE id = $1', [row.id]);
     const { token, expires } = await createSession(row.id);
-    res.cookie(SESSION_COOKIE, token, { httpOnly: true, sameSite: 'lax', secure: req.secure, expires });
-    res.json({ user: mapUser(row), mustChangePassword: Boolean(row.temp_password) });
+    res.cookie(SESSION_COOKIE, token, sessionCookie(req, expires));
+    logSession(`started ref=${sessionRef(token)} user=${row.id}`);
+    res.json({ user: mapUser((await userRow(db, row.id)) ?? row), mustChangePassword: Boolean(row.temp_password) });
   }),
 );
 
@@ -274,12 +280,13 @@ authRouter.post(
       [row.id, row.reset_token_hash, await hashPassword(password)],
     );
     if (!rows[0]) throw new HttpError(410, 'This link was already used. Sign in with your password.');
-    await db.query('DELETE FROM sessions WHERE user_id = $1', [row.id]);
+    await endSessions(db, row.id, 'password reset by its link');
     failures.delete(`${req.ip}|${String(row.email).toLowerCase()}`);
     await logActivity(db, null, row.id, 'user.password_reset', { email: row.email });
     const { token, expires } = await createSession(row.id);
-    res.cookie(SESSION_COOKIE, token, { httpOnly: true, sameSite: 'lax', secure: req.secure, expires });
-    res.json({ user: mapUser(rows[0]) });
+    res.cookie(SESSION_COOKIE, token, sessionCookie(req, expires));
+    logSession(`started ref=${sessionRef(token)} user=${row.id}`);
+    res.json({ user: mapUser((await userRow(db, rows[0].id)) ?? rows[0]) });
   }),
 );
 
@@ -330,8 +337,9 @@ authRouter.post(
       afterReset: Boolean(row.last_login_at),
     });
     const { token, expires } = await createSession(row.id);
-    res.cookie(SESSION_COOKIE, token, { httpOnly: true, sameSite: 'lax', secure: req.secure, expires });
-    res.json({ user: mapUser(rows[0]) });
+    res.cookie(SESSION_COOKIE, token, sessionCookie(req, expires));
+    logSession(`started ref=${sessionRef(token)} user=${row.id}`);
+    res.json({ user: mapUser((await userRow(db, rows[0].id)) ?? rows[0]) });
   }),
 );
 
@@ -339,7 +347,10 @@ authRouter.post(
   '/logout',
   route(async (req, res) => {
     const token = req.cookies?.[SESSION_COOKIE];
-    if (token) await destroySession(token);
+    if (token) {
+      await destroySession(token);
+      logSession(`ended ref=${sessionRef(token)} reason="signed out"`);
+    }
     res.clearCookie(SESSION_COOKIE);
     res.json({ ok: true });
   }),
@@ -365,7 +376,7 @@ authRouter.post(
       ],
     );
     // Sign out every other device that used the old password.
-    await db.query('DELETE FROM sessions WHERE user_id = $1 AND token <> $2', [req.user!.id, req.cookies?.[SESSION_COOKIE]]);
+    await endSessions(db, req.user!.id, 'password changed on another device', req.cookies?.[SESSION_COOKIE]);
     res.json({ ok: true });
   }),
 );

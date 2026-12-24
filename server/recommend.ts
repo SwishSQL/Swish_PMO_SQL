@@ -1,4 +1,5 @@
 import { db } from './db';
+import { hasPermSql } from './visibility';
 import { aiEnabled, askModel, STR, text } from './ai';
 import { appBase, mailEnabled, sendMail } from './mail';
 import { recommendationEmail } from './followupEmail';
@@ -92,7 +93,7 @@ export async function recommendationCandidates(today = todayIso(), test = false)
   const pmoList = (process.env.PMO_BRIEFING_TO ?? '').split(/[,;\s]+/).map((s) => s.trim().toLowerCase()).filter(Boolean);
   const { rows: pmo } = pmoList.length
     ? await db.query('SELECT id, name, email FROM users WHERE active = 1 AND email_notifications = 1 AND LOWER(email) IN (SELECT value FROM OPENJSON($1)) ORDER BY id', [pmoList])
-    : await db.query(`SELECT u.id, u.name, u.email FROM users u JOIN roles r ON r.id = u.role_id WHERE u.active = 1 AND u.email_notifications = 1 AND r.permissions LIKE N'%projects.edit_all%' ORDER BY u.id`);
+    : await db.query(`SELECT u.id, u.name, u.email FROM users u WHERE u.active = 1 AND u.email_notifications = 1 AND ${hasPermSql('u', 'projects.edit_all')} ORDER BY u.id`);
   const out: Candidate[] = [];
   for (const p of projects) {
     const mine = tasks.filter((t) => t.project_id === p.id);

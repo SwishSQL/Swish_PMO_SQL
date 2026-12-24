@@ -92,19 +92,25 @@ export function HealthBadge({ health, pill = false }: { health: Health; pill?: b
   );
 }
 
-export function Avatar({ user, size }: { user?: User; size?: 'sm' | 'lg' }) {
+type AvatarSize = 'sm' | 'lg' | 'xl';
+
+/** A person's photo, or their initials until they add one. */
+export function Avatar({ user, size, title }: { user?: User; size?: AvatarSize; title?: string }) {
   // Tinted with the person's department line, so a team reads as a set of colours.
   const app = useContext(AppContext);
+  // A photo that does not load (removed a moment ago, the network gone) leaves the initials.
+  const [broken, setBroken] = useState<number | null>(null);
   if (!user) return <span className={`avatar ${size ? `avatar-${size}` : ''}`}>-</span>;
   const slot = app?.dept(user.departmentId)?.colorSlot;
+  const photo = user.photo && user.photo !== broken ? user.photo : null;
   return (
     <span
-      className={`avatar ${size ? `avatar-${size}` : ''}`}
-      title={user.name}
+      className={`avatar ${size ? `avatar-${size}` : ''} ${photo ? 'has-photo' : ''}`}
+      title={title ?? user.name}
       aria-hidden
       style={slot ? ({ '--tone': deptColor(slot) } as React.CSSProperties) : undefined}
     >
-      {initials(user.name)}
+      {photo ? <img src={`/api/users/${user.id}/photo?v=${photo}`} alt="" decoding="async" onError={() => setBroken(photo)} /> : initials(user.name)}
     </span>
   );
 }
@@ -152,7 +158,7 @@ export function Dialog({
   footer?: ReactNode;
   width?: number;
   /** A form that can save itself: closing it with changes then offers Save now too. It also knows its own changes. */
-  unsaved?: { dirty: boolean; label: string; save: () => Promise<boolean> };
+  unsaved?: { dirty: boolean; label: string; save: () => Promise<boolean>; discard?: () => void };
 }) {
   const { t } = useT();
   const ref = useRef<HTMLDivElement>(null);
@@ -171,7 +177,7 @@ export function Dialog({
       window.removeEventListener('pmo:saved', saved);
     };
   }, []);
-  const guard = useUnsaved(dirty || !!unsaved?.dirty, unsaved?.label ?? (typeof title === 'string' ? title : t('thisForm')), unsaved?.save);
+  const guard = useUnsaved(unsaved ? unsaved.dirty : dirty, unsaved?.label ?? (typeof title === 'string' ? title : t('thisForm')), unsaved?.save, unsaved?.discard);
   const closeRef = useLatest(async () => {
     if (await confirmLeave(guard)) onClose();
   });

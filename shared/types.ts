@@ -2,9 +2,10 @@
 // strings: a project plan is a calendar, not a timeline of instants, so time
 // zones must never shift a milestone by a day.
 
-import type { Permission } from './permissions';
+import type { RiskEntry } from './stageRequirements';
+import type { Permission, RoleKind } from './permissions';
 import type { Holiday } from './calendar';
-export type { Permission } from './permissions';
+export type { Permission, RoleKind } from './permissions';
 export type { Holiday } from './calendar';
 
 export type Health = 'not_started' | 'on_track' | 'at_risk' | 'off_track' | 'done';
@@ -26,7 +27,10 @@ export interface User {
   id: number;
   email: string;
   name: string;
-  roleId: string;
+  /** Their position in the company (CEO, department head...): one at most. */
+  companyRoleId: string | null;
+  /** What they do in the system and its projects (project manager, program manager...): as many as they carry. */
+  roleIds: string[];
   title: string | null;
   departmentId: number | null;
   active: boolean;
@@ -45,6 +49,8 @@ export interface User {
   systemAdmin: boolean;
   /** The AI project manager does not remind them (set by the PMO). */
   aiPaused?: boolean;
+  /** Their photo's version, when they have one: it is served at /api/users/<id>/photo. */
+  photo?: number | null;
   /** Finished or skipped the guided tour. */
   tourDone?: boolean;
   /** Page tours finished or skipped. */
@@ -57,16 +63,27 @@ export interface RoleDef {
   id: string;
   name: string;
   nameAr: string;
+  /** A position in the company (one per person) or a responsibility in the system (several per person). */
+  kind: RoleKind;
   permissions: Permission[];
   protected: boolean;
 }
 
 /** What the project assistant proposes: reviewed and edited by the person, then sent to the normal creation. */
+/** A stakeholder of a new project: one who takes part and is given tasks, or one kept informed. */
+export interface Stakeholder {
+  userId: number;
+  role: 'Task assignee' | 'FYI';
+}
+
 export interface ProjectDraft {
   name: string;
-  nameAr: string;
+  /** The department that runs it: the project manager's. */
   departmentId: number;
-  /** 0 when not named: the system then uses the department head, or the person creating it. */
+  /** The departments that receive the outcome, unless it is all of them. */
+  departmentIds: number[];
+  allDepartments: boolean;
+  /** 0 when not named: the person creating the project then manages it. */
   ownerId: number;
   sponsor: string;
   priority: Priority;
@@ -78,7 +95,8 @@ export interface ProjectDraft {
   businessCase: string;
   budget: string;
   resources: string;
-  riskPlan: string;
+  /** The Risk Register. */
+  risks: RiskEntry[];
   deliverables: string;
   successMetric: string;
   successTarget: string;
@@ -87,15 +105,16 @@ export interface ProjectDraft {
   endDate: string;
   /** The fixed phases the project needs (shared/phases.ts); the others are created marked Not required. */
   phases: string[];
-  /** phase: the fixed phase the milestone sits in (empty: placed by its date). */
-  milestones: { name: string; date: string; phase?: string }[];
 }
 
 /** The New project form as far as it was filled (server/routes/projectDrafts.ts). Only the name is always there. */
 export interface ProjectDraftData {
   name: string;
-  nameAr: string;
   departmentId: number | null;
+  departmentIds: number[];
+  allDepartments: boolean;
+  team: Stakeholder[];
+  risks: RiskEntry[];
   managerId: number | null;
   sponsor: string;
   priority: Priority;
@@ -105,8 +124,6 @@ export interface ProjectDraftData {
   endDate: string;
   /** What each stage must state, by field (shared/stageRequirements.ts). */
   stage: Record<string, string>;
-  /** phase: empty when it was not chosen yet. */
-  milestones: { name: string; date: string; phase: string }[];
   /** The plan project it delivers, and the program it is created in, when it was started from one. */
   initiativeId: number | null;
   programId: number | null;
@@ -342,6 +359,8 @@ export interface ProjectSummary {
   /** Days the baselined items now finish after (+) or before (-) that; null without a baseline. */
   baselineSlip: number | null;
   progress: number;
+  /** The day its closure was approved; null while open, or when it was closed before the system recorded it. */
+  closedOn: string | null;
   budget: number | null;
   milestones: MilestoneLite[];
   /** The earliest open blocker and the latest milestone comment, from the tracker. */
@@ -360,6 +379,9 @@ export interface MilestoneLite {
 }
 
 export interface Project extends ProjectSummary {
+  /** The departments that receive the outcome, unless it is all of them. */
+  departmentIds: number[];
+  allDepartments: boolean;
   description: string | null;
   objective: string | null;
   scope: string | null;
@@ -656,10 +678,29 @@ export interface Meta {
   holidays: Holiday[];
 }
 
-/** A person's role on a project team: a fixed list, so reports and filters read one way. The project manager is the
- * project owner and is never picked; everyone else gets one of the others ('Member' by default). */
-export const TEAM_ROLES = ['Project manager', 'Team lead', 'Member', 'Subject matter expert', 'Stakeholder / Reviewer', 'PMO coordinator'] as const;
+/**
+ * What a person is on one project, whatever their role in the company. The project manager runs it and is never
+ * picked here. The three the project manager chooses from when adding someone:
+ *   Team member    takes part in the project: sees it, and works on what is given to them.
+ *   Task assignee  is given particular tasks: sees the project once they have one, and only works on those.
+ *   FYI            is kept informed: sees the project and changes nothing in it.
+ */
+export const PROJECT_ROLES = ['Team member', 'Task assignee', 'FYI'] as const;
+/** Roles given before the three above: kept where they are already set, no longer offered. They read as Team member. */
+export const LEGACY_TEAM_ROLES = ['Team lead', 'Subject matter expert', 'Stakeholder / Reviewer', 'PMO coordinator'] as const;
+export const TEAM_ROLES = ['Project manager', ...PROJECT_ROLES, ...LEGACY_TEAM_ROLES] as const;
 export type TeamRole = (typeof TEAM_ROLES)[number];
+/** The role of someone added without one being said. */
+export const DEFAULT_TEAM_ROLE: TeamRole = 'Team member';
+/** Sees the project only once a task is theirs. 'Member' is what it was called before, and how the database still writes it. */
+export const TASK_ONLY_ROLES: readonly string[] = ['Task assignee', 'Member'];
+/** Sees the project and changes nothing in it. */
+export const READ_ONLY_TEAM_ROLE: TeamRole = 'FYI';
+
+/** Every role a person holds, their company role first. */
+export function rolesOf(u: { companyRoleId: string | null; roleIds: string[] }): string[] {
+  return [...(u.companyRoleId ? [u.companyRoleId] : []), ...u.roleIds];
+}
 
 /** One step of a project's escalation ladder: project manager, department head (or initiative owner), PMO, executives. */
 export interface EscalationStep {

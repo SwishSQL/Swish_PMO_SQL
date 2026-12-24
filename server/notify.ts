@@ -5,6 +5,7 @@
 
 import type { Queryable } from './db';
 import { db } from './db';
+import { hasPermSql } from './visibility';
 import { appBase, assignmentEmail, eventEmail, mailEnabled, requestEmail, sendMail, weeklyEmail } from './mail';
 import { aiEnabled, draftDigest } from './ai';
 import { briefingEmail } from './briefingEmail';
@@ -334,7 +335,7 @@ export async function deciders(q: Queryable, projectId: number): Promise<number[
   );
   if (head[0]) return [head[0].id];
   const { rows: pmo } = await q.query(
-    `SELECT u.id FROM users u JOIN roles r ON r.id = u.role_id WHERE u.active = 1 AND r.permissions LIKE N'%projects.edit_all%'`,
+    `SELECT u.id FROM users u WHERE u.active = 1 AND ${hasPermSql('u', 'projects.edit_all')}`,
   );
   return pmo.map((r) => r.id);
 }
@@ -343,8 +344,8 @@ export async function deciders(q: Queryable, projectId: number): Promise<number[
 export async function closers(q: Queryable): Promise<number[]> {
   const { rows } = await q.query(
     // The PMO: approves closures and runs every project. Owners and executives may close too, but are not asked.
-    `SELECT u.id FROM users u JOIN roles r ON r.id = u.role_id
-      WHERE u.active = 1 AND r.permissions LIKE N'%projects.approve_close%' AND r.permissions LIKE N'%projects.edit_all%'`,
+    `SELECT u.id FROM users u
+      WHERE u.active = 1 AND ${hasPermSql('u', 'projects.approve_close')} AND ${hasPermSql('u', 'projects.edit_all')}`,
   );
   return rows.map((r) => r.id);
 }

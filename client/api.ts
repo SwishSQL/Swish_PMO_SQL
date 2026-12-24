@@ -22,7 +22,8 @@ async function request<T>(method: string, url: string, body?: unknown): Promise<
     if (res.status === 401 && !url.startsWith('/api/auth/')) window.dispatchEvent(new Event('pmo:signed-out'));
     throw new ApiError(res.status, data?.error ?? `Request failed (${res.status})`);
   }
-  if (method !== 'GET') window.dispatchEvent(new Event('pmo:saved'));
+  // Signing in again and a draft saving itself are not something the person saved: open forms keep what they know.
+  if (method !== 'GET' && !url.startsWith('/api/auth/') && !url.startsWith('/api/project-drafts')) window.dispatchEvent(new Event('pmo:saved'));
   return data as T;
 }
 

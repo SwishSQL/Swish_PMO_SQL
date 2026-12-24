@@ -34,6 +34,7 @@ import { fmtDateTime } from '../lib/format';
 import { LEADS_PROJECTS, MIN_PASSWORD } from '../../shared/permissions';
 import { SPRING } from '../lib/motion';
 import { Avatar, BrandMark, useLatest } from './ui';
+import { MyPhoto } from './MyPhoto';
 import { NotificationBell } from './Notifications';
 import { SearchButton } from './Search';
 import { ViewAsBanner, ViewAsDialog } from './ViewAs';
@@ -96,7 +97,7 @@ function QuarterPulse() {
 
 /** Who I am, my role, and changing my own password. */
 function AccountDialog({ onClose, onSignOut }: { onClose: () => void; onSignOut: () => void }) {
-  const { meta, roleName, dept } = useApp();
+  const { meta, roleNames, dept } = useApp();
   const { t, lang } = useT();
   const toast = useToast();
   const [current, setCurrent] = useState('');
@@ -135,19 +136,16 @@ function AccountDialog({ onClose, onSignOut }: { onClose: () => void; onSignOut:
         </>
       }
     >
-      <div style={{ display: 'flex', gap: 14, alignItems: 'center', marginBottom: 20 }}>
-        <Avatar user={meta.me} size="lg" />
-        <div>
-          <div style={{ fontWeight: 600 }}>{meta.me.name}</div>
-          <div className="muted" style={{ fontSize: 13 }}>
-            {meta.me.email}
-          </div>
-          <div className="code">
-            {roleName(meta.me.roleId, lang)}
-            {dept(meta.me.departmentId) ? ` / ${lang === 'ar' ? dept(meta.me.departmentId)!.nameAr : dept(meta.me.departmentId)!.name}` : ''}
-          </div>
+      <MyPhoto>
+        <div className="profile-name">{meta.me.name}</div>
+        <div className="muted" style={{ fontSize: 13 }}>
+          {meta.me.email}
         </div>
-      </div>
+        <div className="code">
+          {roleNames(meta.me, lang).join(' · ')}
+          {dept(meta.me.departmentId) ? ` / ${lang === 'ar' ? dept(meta.me.departmentId)!.nameAr : dept(meta.me.departmentId)!.name}` : ''}
+        </div>
+      </MyPhoto>
       {/* How the password was last set. A setup link someone else opened would show here. */}
       {meta.myPassword.setAt && (
         <p className={`account-pw-note ${meta.myPassword.viaLinkFrom ? 'via-link' : ''}`}>
@@ -192,7 +190,7 @@ export function Shell({
   onTheme: () => void;
   onSignOut: () => void;
 }) {
-  const { meta, can, roleName } = useApp();
+  const { meta, can, roleNames } = useApp();
   const { t, lang, setLang } = useT();
   const [account, setAccount] = useState(false);
   const [viewAs, setViewAs] = useState(false);
@@ -336,7 +334,7 @@ export function Shell({
             <Avatar user={meta.me} />
             <div className="me-text">
               <div className="me-name">{meta.me.name}</div>
-              <div className="me-role">{roleName(meta.me.roleId, lang)}</div>
+              <div className="me-role">{roleNames(meta.me, lang).join(' · ')}</div>
             </div>
           </button>
         </div>

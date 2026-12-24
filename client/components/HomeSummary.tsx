@@ -12,7 +12,7 @@ import { Meter } from './ui';
 
 // The summary at the top of the portfolio, cut to what each person answers for. Open projects only: a project
 // closed long ago says nothing about today.
-//  - PMO and executives: every project, and the milestones of all open projects (plus their own, if any).
+//  - PMO and executives: every project, its health and progress. Milestones are on their own page.
 //  - Someone who runs projects (owner or department head): those projects, their milestones, and the milestones
 //    given to them in other projects.
 //  - Everyone else: only the milestones given to them, and the next one due.
@@ -54,6 +54,7 @@ export function HomeSummary({
   openFilter,
   onOpenFilter,
   merged = false,
+  withPlan = false,
 }: {
   scope: ProjectSummary[];
   milestones: MilestoneRow[] | null;
@@ -63,6 +64,8 @@ export function HomeSummary({
   onOpenFilter: (v: 'open' | 'closed' | null) => void;
   /** With the category cards on top: projects and health in one box, and no Assigned to me line (its card shows it). */
   merged?: boolean;
+  /** Under the plan's own figures: the projects of the system only, their health being in the plan's statuses. */
+  withPlan?: boolean;
 }) {
   const { meta, can } = useApp();
   const { t, lang } = useT();
@@ -136,11 +139,11 @@ export function HomeSummary({
 
   // Projects, health and progress: all of them for the overview, those the person runs otherwise.
   const set = role === 'overview' ? scope : managed;
+  const lean = withPlan && role === 'overview';
   const open = set.filter((p) => p.health !== 'done');
   const health = Object.fromEntries(OPEN_HEALTH.map((h) => [h, open.filter((p) => p.health === h).length])) as Record<Health, number>;
   const { actual: avg, expected } = progressKpi(open, today);
-  const first = role === 'overview' ? count(live, today) : count(live.filter((m) => managedIds.has(m.projectId)), today);
-  const second = role === 'overview' ? count(mine, today) : count(mine.filter((m) => !managedIds.has(m.projectId)), today);
+  const first = count(live.filter((m) => managedIds.has(m.projectId)), today);
 
   const projectsBlock = (
     <>
@@ -180,8 +183,13 @@ export function HomeSummary({
 
   return (
     <>
-    <section className={`home-summary enter${role === 'manager' ? ' manager' : ''}${merged ? ' merged' : ''}`} style={stagger(1)} aria-label={t('health')}>
-      {merged ? (
+    <section className={`home-summary enter${role === 'manager' ? ' manager' : ''}${merged || lean ? ' merged' : ''}${role === 'overview' ? ' overview' : ''}`} style={stagger(1)} aria-label={t('health')}>
+      {lean ? (
+        <div className="hs-cell">
+          <span className="hs-label" title={t('ps_systemHint')}>{t('ps_system')}</span>
+          {projectsBlock}
+        </div>
+      ) : merged ? (
         <div className="hs-cell">
           <span className="hs-label">{t('hs_projectsHealth')}</span>
           {projectsBlock}
@@ -200,7 +208,7 @@ export function HomeSummary({
         </>
       )}
       <div className="hs-cell">
-        <span className="hs-label" title={t('def_progress', { n: open.length })}>{t('hs_progress')}</span>
+        <span className="hs-label">{t('hs_progress')}</span>
         <div className="hs-big">
           <strong className="num">
             <CountUp value={avg} />
@@ -210,19 +218,22 @@ export function HomeSummary({
         </div>
         <Meter value={avg} expected={expected} />
         <span className="kpi-label">{t('vsExpected', { n: expected })}</span>
+        <span className="how">{t('how_progress', { n: open.length })}</span>
       </div>
+      {/* The milestones are followed by those who run the projects; whoever oversees them has the Milestones page. */}
+      {role === 'manager' && (
       <div className="hs-cell">
         <span className="hs-label" title={t('def_overdue')}>{t('hs_milestones')}</span>
         {milestones === null ? (
           <span className="kpi-label">…</span>
         ) : (
           <>
-            {line(role === 'overview' ? t('hs_allOpen') : t('hs_iManage', { n: open.length }), first)}
-            {role === 'overview' && !merged && second.total > 0 && line(t('hs_assigned'), second)}
-            {role === 'manager' && <Waiting actions={actions} />}
+            {line(t('hs_iManage', { n: open.length }), first)}
+            <Waiting actions={actions} />
           </>
         )}
       </div>
+      )}
       {role === 'manager' && <AssignedCell mine={mine} managedIds={managedIds} today={today} loading={milestones === null} />}
     </section>
     {role === 'manager' && <NextMine mine={mine} managedIds={managedIds} today={today} />}

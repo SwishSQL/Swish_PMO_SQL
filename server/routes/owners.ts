@@ -6,6 +6,9 @@ import { idParam, optInt, optStr, str } from '../validate';
 import { logActivity } from '../service';
 import { notify } from '../notify';
 import { isCompanyEmail, COMPANY_DOMAIN } from '../../shared/permissions';
+import { hasPermSql } from '../visibility';
+import { joinAsAssignee } from '../people';
+import { legacyRole, saveRoles, startingRoles } from '../roles';
 import type { OwnerRequest } from '../../shared/types';
 
 // Giving work across departments. A project manager gives milestones to people of the project's own department
@@ -56,7 +59,7 @@ async function deciders(r: { new_email: string | null; head_user_id: number | nu
   if (!r.new_email && r.head_user_id) return [r.head_user_id];
   const { rows } = r.new_email
     ? await db.query(`SELECT id, email, is_system_admin FROM users WHERE active = 1`).then((x) => ({ rows: x.rows.filter((u) => u.is_system_admin || isOwner(u.email)) }))
-    : await db.query(`SELECT u.id FROM users u JOIN roles ro ON ro.id = u.role_id WHERE u.active = 1 AND EXISTS (SELECT 1 FROM OPENJSON(ro.permissions) WHERE value = 'projects.edit_all')`);
+    : await db.query(`SELECT u.id FROM users u WHERE u.active = 1 AND ${hasPermSql('u', 'projects.edit_all')}`);
   return rows.map((x) => x.id);
 }
 
@@ -175,10 +178,14 @@ ownersRouter.post(
           if (ex[0]) assignee = ex[0];
           else {
             // Made like any account before launch: the setup email waits for the Users page.
+            // A team member, in the field of that role's kind, like an account added with no role chosen.
+            const start = await startingRoles(q);
+            if (!start) throw new HttpError(400, 'There is no Team member role for the new account to start with. Add the person in Users & permissions, then decide this request.');
             const { rows: nu } = await q.query(
-              `INSERT INTO users (email, name, role_id, department_id, must_set_password, created_by) OUTPUT INSERTED.id, INSERTED.name VALUES ($1, $2, 'member', $3, 1, $4)`,
-              [r.new_email, r.new_name, r.department_id, req.user!.id],
+              `INSERT INTO users (email, name, role_id, department_id, must_set_password, created_by) OUTPUT INSERTED.id, INSERTED.name VALUES ($1, $2, $5, $3, 1, $4)`,
+              [r.new_email, r.new_name, r.department_id, req.user!.id, legacyRole(start)],
             );
+            await saveRoles(q, nu[0].id, start);
             await issueInvite(q, nu[0].id, req.user!.id);
             await logActivity(q, null, req.user!.id, 'user.created', { email: r.new_email, roleId: 'member', held: true, fromRequest: id });
             assignee = nu[0];
@@ -192,6 +199,7 @@ ownersRouter.post(
         }
         const a = assignee as unknown as { id: number; name: string };
         await q.query('UPDATE tasks SET assignee_id = $2, owner_name = $3 WHERE id = $1', [r.task_id, a.id, a.name]);
+        await joinAsAssignee(q, r.project_id, a.id);
       }
       await q.query(`UPDATE owner_requests SET status = $2, decided_by = $3, decided_at = SYSDATETIMEOFFSET(), note = COALESCE($4, note) WHERE id = $1`, [id, approve ? 'approved' : 'declined', req.user!.id, note]);
       await logActivity(q, r.project_id, req.user!.id, approve ? 'owner.approved' : 'owner.declined', { taskId: r.task_id, name: r.task_name, to: (assignee as any)?.name ?? null });

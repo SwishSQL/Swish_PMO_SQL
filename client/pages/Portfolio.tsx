@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ALL_DATES, DateRange, inRange, overlaps } from '../components/DateRange';
 import type { Range } from '../components/DateRange';
 import { ChatCircleText, FileXls, LinkSimple, MagnifyingGlass, Plus, Path, Rows, Sparkle } from '@phosphor-icons/react';
@@ -18,9 +18,12 @@ import { AskPortfolioDialog } from '../components/AskPortfolio';
 import { TrackerUpdateButton } from '../components/TrackerUpdate';
 import { ProjectDrafts } from '../components/ProjectDrafts';
 import { ProgramNewProject, ProjectRequests } from '../components/ProjectRequests';
-import { GroupGrid, ImportPlanButton, InitiativeDetail, InitiativeList, LinkDialog, ProgramProjects, Trail, locate, parseLevel, projectsAt } from '../components/PlanBrowser';
+import { GroupGrid, ImportPlanButton, InitiativeDetail, InitiativeList, LevelName, LinkDialog, ProgramProjects, Trail, initiativesAt, locate, parseLevel, projectsAt, withDirect } from '../components/PlanBrowser';
 import { CountUp, spotlight, stagger } from '../lib/motion';
 import { HomeSummary } from '../components/HomeSummary';
+import { PlanPerformance, PlanStatusList, PlanSummary, fitsPick } from '../components/PlanSummary';
+import type { PlanPick } from '../components/PlanSummary';
+import { QuarterTrends } from '../components/QuarterTrends';
 import { CategoryCards, MyMilestonesCell, categorySets } from '../components/CategoryCards';
 import type { Category } from '../components/CategoryCards';
 import { AddProgramButton, PlanManagerCard } from '../components/PlanManagers';
@@ -64,6 +67,7 @@ export function Portfolio({ path = [] }: { path?: string[] }) {
   });
   const changeTab = (v: 'projects' | 'plan') => {
     setTab(v);
+    if (v === 'projects') setPicked(null);
     safeSet('pmo.homeTab', v);
   };
   const [newMenu, setNewMenu] = useState(false);
@@ -132,7 +136,17 @@ export function Portfolio({ path = [] }: { path?: string[] }) {
   const plan = planLoad.data ?? [];
   const level = parseLevel(seesPlan ? path : []);
   const where = locate(plan, level);
+  // Opening a portfolio, a program or a plan project starts at its title: the click may come from far down the page.
+  const levelKey = level.kind === 'root' ? '' : `${level.kind}/${level.id}`;
+  useLayoutEffect(() => {
+    if (levelKey) document.documentElement.scrollTo(0, 0);
+  }, [levelKey]);
+  // The figure picked in the plan's summary, for the level it was picked on.
+  const [picked, setPicked] = useState<{ at: string; status: PlanPick } | null>(null);
+  const planPick = picked?.at === levelKey ? picked.status : null;
   const byId = useMemo(() => new Map((data ?? []).map((p) => [p.id, p])), [data]);
+  // The plan with every project counted, those added straight to a program included: what all the figures read.
+  const counted = useMemo(() => withDirect(plan, byId), [plan, byId]);
   // The projects in reach: all of them at the top, else those under the capability, dimension or plan project.
   const sets = useMemo(
     () => categorySets(data ?? [], plan, msLoad.data ?? null, meta.me.id, headOf),
@@ -202,13 +216,29 @@ export function Portfolio({ path = [] }: { path?: string[] }) {
     <div className="page-head">
       <div>
         {level.kind !== 'root' && <Trail plan={plan} level={level} />}
-        <h1 className="page-title">{where.initiative?.name ?? where.dimension?.name ?? where.capability?.name ?? (teamMember ? t('myProjectsTitle') : t('portfolio'))}</h1>
+        <h1 className="page-title">
+          {where.initiative ? (
+            where.initiative.name
+          ) : where.dimension ? (
+            <LevelName kind="dimension" name={where.dimension.name} />
+          ) : where.capability ? (
+            <LevelName kind="capability" name={where.capability.name} />
+          ) : teamMember ? (
+            t('myProjectsTitle')
+          ) : (
+            t('groupHome')
+          )}
+        </h1>
         <LearnMore page="home" />
         <p className="page-sub">
           {level.kind === 'root' && !seesPlan
             ? t('myProjectsSub', { n: (data ?? []).length })
             : level.kind === 'root'
-            ? t('planRootSub', { c: plan.length, p: plan.reduce((n, c) => n + c.dimensions.reduce((m, d) => m + d.initiatives.length, 0), 0) })
+            ? t('planRootSub', { c: plan.length, p: initiativesAt(counted, level).length })
+            : level.kind === 'capability' && where.capability
+            ? t('planCapabilitySub', { d: where.capability.dimensions.length, p: initiativesAt(counted, level).length })
+            : level.kind === 'dimension' && where.dimension
+            ? t('planDimensionSub', { p: initiativesAt(counted, level).length })
             : t('planScopeSub', { n: scope.length })}
         </p>
         {level.kind === 'root' && <MyIndicator />}
@@ -366,8 +396,42 @@ export function Portfolio({ path = [] }: { path?: string[] }) {
   // Team members have no plan tab: their page is their projects.
   const showPlan = !atRoot || (tab === 'plan' && seesPlan);
   const showProjects = !atRoot || tab === 'projects' || !seesPlan;
-  const planCount = plan.reduce((n, c) => n + c.dimensions.reduce((m, d) => m + d.initiatives.length, 0), 0);
+  // The plan's figures, everywhere but on a single plan project's page.
+  const withPlan = seesPlan && plan.length > 0 && level.kind !== 'initiative';
+  // The projects of the program on screen: all of them, or those behind the figure picked.
+  const programInits = (where.dimension?.initiatives ?? []).filter((i) => !planPick || fitsPick(i, byId, planPick, today));
+  // The projects' own health filter, where no summary above the list has it.
+  const healthChips = withPlan && (overview || !atRoot) && status !== 'closed' ? HEALTHS.filter((h) => h !== 'done' && counts[h] > 0) : [];
+  const planCount = initiativesAt(counted, { kind: 'root' }).length;
   const active = scope.length - counts.done;
+
+  // For those who oversee the plan, the figures of the projects created sit with those projects, so the top shows one
+  // total: the plan's. Whoever runs projects keeps their own on top.
+  const summaryBelow = withPlan && overview;
+  const choose = (s: PlanPick | null) => {
+    setPicked(s ? { at: levelKey, status: s } : null);
+    if (atRoot && s) changeTab('plan');
+  };
+  // Under the portfolios on the home page, which come first; a figure picked shows its projects in their place.
+  const trends = withPlan && overview && !planPick && <QuarterTrends plan={counted} level={level} byId={byId} />;
+  const summary = (
+    <HomeSummary
+      merged={preview}
+      withPlan={withPlan}
+      scope={scope}
+      milestones={msLoad.data ?? null}
+      healthFilter={healthFilter}
+      onHealth={(h) => {
+        setHealthFilter(h);
+        if (atRoot && h) changeTab('projects');
+      }}
+      openFilter={status === 'all' ? null : status}
+      onOpenFilter={(v) => {
+        setStatus(v ?? 'all');
+        if (atRoot && v) changeTab('projects');
+      }}
+    />
+  );
 
   return (
     <>
@@ -377,21 +441,20 @@ export function Portfolio({ path = [] }: { path?: string[] }) {
 
       {preview && atRoot && <CategoryCards data={data} sets={sets} milestones={msLoad.data ?? null} value={activeCategory} onChange={setCategory} />}
 
-      <HomeSummary
-        merged={preview}
-        scope={scope}
-        milestones={msLoad.data ?? null}
-        healthFilter={healthFilter}
-        onHealth={(h) => {
-          setHealthFilter(h);
-          if (atRoot && h) changeTab('projects');
-        }}
-        openFilter={status === 'all' ? null : status}
-        onOpenFilter={(v) => {
-          setStatus(v ?? 'all');
-          if (atRoot && v) changeTab('projects');
-        }}
-      />
+      {withPlan && (
+        <PlanSummary
+          plan={counted}
+          level={level}
+          byId={byId}
+          partial={!overview}
+          value={planPick}
+          onChange={choose}
+        />
+      )}
+      {withPlan && <PlanPerformance plan={counted} level={level} byId={byId} value={planPick} onChange={choose} />}
+      {!atRoot && trends}
+
+      {!summaryBelow && (atRoot || !withPlan) && summary}
 
       {atRoot && !seesPlan && (
         <div className="home-tabs enter" style={stagger(2)}>
@@ -461,15 +524,24 @@ export function Portfolio({ path = [] }: { path?: string[] }) {
           </button>
         </div>
       )}
-      {showPlan && (level.kind === 'root' || level.kind === 'capability') && <GroupGrid plan={plan} level={level} byId={byId} query={query} />}
+      {level.kind === 'capability' && where.capability && !planPick && <h2 className="plan-section">{t('ps_programs', { n: where.capability.dimensions.length })}</h2>}
+      {showPlan && (level.kind === 'root' || level.kind === 'capability') &&
+        (planPick ? (
+          <PlanStatusList plan={counted} level={level} byId={byId} status={planPick} onClear={() => setPicked(null)} />
+        ) : (
+          <GroupGrid plan={counted} level={level} byId={byId} query={query} />
+        ))}
+      {atRoot && showPlan && trends}
       {level.kind === 'dimension' && where.dimension && <ProjectRequests programId={where.dimension.id} version={requestsVersion} onDecided={reloadAll} />}
-      {level.kind === 'dimension' && where.dimension && <InitiativeList inits={where.dimension.initiatives} byId={byId} query={query} managers={[where.dimension.managerUserId, where.capability?.managerUserId ?? null]} onChanged={reloadAll} />}
+      {level.kind === 'dimension' && where.dimension && <h2 className="plan-section">{t('planProjectsHere', { n: programInits.length })}</h2>}
+      {level.kind === 'dimension' && where.dimension && <InitiativeList inits={programInits} byId={byId} query={query} managers={[where.dimension.managerUserId, where.capability?.managerUserId ?? null]} onChanged={reloadAll} />}
       {level.kind === 'dimension' && where.dimension && <ProgramProjects dim={where.dimension} byId={byId} projects={data ?? []} onChanged={reloadAll} />}
       {level.kind === 'initiative' && where.initiative && <InitiativeDetail it={where.initiative} byId={byId} projects={data} onLinked={reloadAll} />}
 
       {showProjects && (
       <>
-      {!atRoot && <h2 className="plan-section">{t('planProjectsHere', { n: scope.length })}</h2>}
+      {!atRoot && <h2 className="plan-section">{t(withPlan ? 'ps_timeline' : 'planProjectsHere', { n: scope.length })}</h2>}
+      {summaryBelow && atRoot && summary}
       <div className="filters enter" style={stagger(2)}>
         <Segmented
           label={t('pf_status')}
@@ -514,7 +586,14 @@ export function Portfolio({ path = [] }: { path?: string[] }) {
               {deptName(d, lang)}
             </button>
           ))}
-        {(unlinkedOnly || healthFilter) && (
+        {healthChips.length > 0 && <span className="filters-break" aria-hidden />}
+        {healthChips.map((h) => (
+          <button key={h} className="chip" aria-pressed={healthFilter === h} onClick={() => setHealthFilter(healthFilter === h ? null : h)}>
+            <span className="ps-dot" style={{ background: HEALTH_COLOR[h] }} />
+            {t(`health_${h}`)} <span className="num">{counts[h]}</span>
+          </button>
+        ))}
+        {(unlinkedOnly || (healthFilter && !healthChips.includes(healthFilter))) && (
           <button className="chip" aria-pressed onClick={() => (setUnlinkedOnly(false), setHealthFilter(null))}>
             {unlinkedOnly ? t('planShowUnlinked') : t(`health_${healthFilter as Health}`)} ×
           </button>

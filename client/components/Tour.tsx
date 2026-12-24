@@ -19,9 +19,9 @@ const ROLE_STEPS: Record<TourRole, Step[]> = {
   member: [{ k: 'welcome' }, { sel: 'a[href="#/my-work"]', k: 'mywork' }, { k: 'update' }, { k: 'mention' }, { k: 'escalate' }, { sel: '[data-tour="bell"]', k: 'bell' }, { sel: '[data-tour="lang"]', k: 'lang' }],
   pm: [{ k: 'welcome' }, { sel: '.home-summary', k: 'summary' }, { sel: 'a[href="#/milestones"]', k: 'milestones' }, { sel: 'a[href="#/updates"]', k: 'standup' }, { k: 'plan' }, { k: 'ai' }, { sel: '[data-tour="bell"]', k: 'bell' }],
   head: [{ k: 'welcome' }, { sel: '.home-summary', k: 'summary' }, { k: 'owners' }, { k: 'approve' }, { sel: 'a[href="#/dashboard"]', k: 'dashboard' }, { sel: '[data-tour="bell"]', k: 'bell' }],
-  manager: [{ k: 'welcome' }, { sel: '.home-summary', k: 'summary' }, { k: 'plan' }, { k: 'escalations' }, { sel: '[data-tour="bell"]', k: 'bell' }],
+  manager: [{ k: 'welcome' }, { sel: '.plan-summary, .home-summary', k: 'summary' }, { k: 'plan' }, { k: 'escalations' }, { sel: '[data-tour="bell"]', k: 'bell' }],
   pmo: [{ k: 'welcome' }, { sel: 'a[href="#/dashboard"]', k: 'dashboard' }, { sel: 'a[href="#/report"]', k: 'report' }, { sel: 'a[href="#/insights"]', k: 'insights' }, { sel: 'a[href="#/people"]', k: 'people' }, { k: 'viewas' }],
-  exec: [{ k: 'welcome' }, { sel: '.home-summary', k: 'summary' }, { sel: 'a[href="#/report"]', k: 'report' }, { k: 'ask' }, { k: 'escalations' }],
+  exec: [{ k: 'welcome' }, { sel: '.plan-summary, .home-summary', k: 'summary' }, { sel: 'a[href="#/report"]', k: 'report' }, { k: 'ask' }, { k: 'escalations' }],
 };
 
 export function useTourRole(): TourRole {

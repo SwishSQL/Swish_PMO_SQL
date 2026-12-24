@@ -96,6 +96,9 @@ CREATE TABLE dbo.sessions (
   expires_at  DATETIMEOFFSET(3) NOT NULL
 );
 GO
+-- When the person signed in: a session in use is renewed, but not past a limit counted from then.
+IF COL_LENGTH(N'dbo.sessions', N'created_at') IS NULL ALTER TABLE dbo.sessions ADD created_at DATETIMEOFFSET(3) NOT NULL CONSTRAINT df_sessions_created DEFAULT SYSDATETIMEOFFSET();
+GO
 
 IF OBJECT_ID(N'dbo.quarters', N'U') IS NULL
 CREATE TABLE dbo.quarters (
@@ -194,6 +197,19 @@ CREATE TABLE dbo.project_members (
   user_id     INT NOT NULL CONSTRAINT fk_project_members_user FOREIGN KEY REFERENCES dbo.users(id),
   role        NVARCHAR(MAX) NOT NULL CONSTRAINT df_project_members_role DEFAULT N'Member',
   CONSTRAINT pk_project_members PRIMARY KEY (project_id, user_id)
+);
+GO
+
+-- The departments that receive a project's outcome (all_departments: every one of them, those added later too).
+-- Their people read the project and its progress, and change nothing. department_id stays the department that runs
+-- it. The rows go with their project or department, also under an older version of the application.
+IF COL_LENGTH(N'dbo.projects', N'all_departments') IS NULL ALTER TABLE dbo.projects ADD all_departments BIT NOT NULL CONSTRAINT df_projects_all_departments DEFAULT 0;
+GO
+IF OBJECT_ID(N'dbo.project_departments', N'U') IS NULL
+CREATE TABLE dbo.project_departments (
+  project_id     INT NOT NULL CONSTRAINT fk_project_departments_project FOREIGN KEY REFERENCES dbo.projects(id) ON DELETE CASCADE,
+  department_id  INT NOT NULL CONSTRAINT fk_project_departments_department FOREIGN KEY REFERENCES dbo.departments(id) ON DELETE CASCADE,
+  CONSTRAINT pk_project_departments PRIMARY KEY (project_id, department_id)
 );
 GO
 
@@ -750,6 +766,17 @@ IF COL_LENGTH(N'dbo.users', N'tour_done_at') IS NULL ALTER TABLE dbo.users ADD t
 -- The page tours the person has finished or skipped (a JSON list of names): each opens by itself only before that.
 IF COL_LENGTH(N'dbo.users', N'tours_seen') IS NULL ALTER TABLE dbo.users ADD tours_seen NVARCHAR(MAX) NOT NULL CONSTRAINT df_users_tours_seen DEFAULT N'[]' CONSTRAINT ck_users_tours_seen CHECK (ISJSON(tours_seen) = 1);
 GO
+
+-- A person's photo. It is kept apart from users so that reading people never carries pictures; photo_at says there is
+-- one, and changes with it, so a browser can keep a copy.
+IF COL_LENGTH(N'dbo.users', N'photo_at') IS NULL ALTER TABLE dbo.users ADD photo_at DATETIMEOFFSET(3) NULL;
+IF OBJECT_ID(N'dbo.user_photos') IS NULL
+CREATE TABLE dbo.user_photos (
+  user_id  INT NOT NULL CONSTRAINT pk_user_photos PRIMARY KEY CONSTRAINT fk_user_photos_user FOREIGN KEY REFERENCES dbo.users(id) ON DELETE CASCADE,
+  mime     NVARCHAR(50) NOT NULL,
+  image    VARBINARY(MAX) NOT NULL
+);
+GO
 IF OBJECT_ID(N'dbo.ai_pm_log', N'U') IS NULL
 CREATE TABLE dbo.ai_pm_log (
   id          INT IDENTITY(1,1) NOT NULL CONSTRAINT pk_ai_pm_log PRIMARY KEY,
@@ -795,10 +822,48 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'task_attachments_task' A
 CREATE INDEX task_attachments_task ON dbo.task_attachments(task_id);
 GO
 
--- Team roles come from a fixed list (shared/types.ts TEAM_ROLES). The owner is the Project manager, nobody else.
+-- A person's position in the company is one thing, and what they do in the system and its projects another.
+-- roles.kind says which a role is: 'company' (CEO, board member, department head...: one per person, in
+-- users.company_role_id) or 'system' (PMO admin, project manager, program manager, team member: as many as the
+-- person carries, in user_roles). What a person may do is the permissions of all their roles together (user_perms).
+-- users.role_id is how it was written before, one role per person: it is kept filled with the person's first role
+-- so an older version of the application still runs on this database, and a role given there to a person is taken
+-- up at the next start of this version (server/seed.ts).
+IF COL_LENGTH(N'dbo.roles', N'kind') IS NULL
+  ALTER TABLE dbo.roles ADD kind NVARCHAR(20) NOT NULL CONSTRAINT df_roles_kind DEFAULT N'system' CONSTRAINT ck_roles_kind CHECK (kind IN (N'company', N'system'));
+GO
+IF COL_LENGTH(N'dbo.users', N'company_role_id') IS NULL
+  ALTER TABLE dbo.users ADD company_role_id NVARCHAR(450) NULL CONSTRAINT fk_users_company_role FOREIGN KEY REFERENCES dbo.roles(id);
+GO
+IF OBJECT_ID(N'dbo.user_roles', N'U') IS NULL
+CREATE TABLE dbo.user_roles (
+  -- The roles go with the account: the delete trigger of users removes them, and so does this key by itself, for an
+  -- older version of the application whose trigger does not know this table.
+  user_id  INT NOT NULL CONSTRAINT fk_user_roles_user FOREIGN KEY REFERENCES dbo.users(id) ON DELETE CASCADE,
+  role_id  NVARCHAR(450) NOT NULL CONSTRAINT fk_user_roles_role FOREIGN KEY REFERENCES dbo.roles(id),
+  CONSTRAINT pk_user_roles PRIMARY KEY (user_id, role_id)
+);
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'user_roles_role_idx' AND object_id = OBJECT_ID(N'dbo.user_roles'))
+CREATE INDEX user_roles_role_idx ON dbo.user_roles(role_id);
+GO
+-- Everything a person may do: one row per person and permission, from their company role and their system roles.
+CREATE OR ALTER VIEW dbo.user_perms AS
+SELECT DISTINCT x.user_id, CAST(j.value AS NVARCHAR(100)) AS perm
+  FROM (SELECT u.id AS user_id, u.company_role_id AS role_id FROM dbo.users u WHERE u.company_role_id IS NOT NULL
+        UNION ALL
+        SELECT ur.user_id, ur.role_id FROM dbo.user_roles ur) x
+  JOIN dbo.roles r ON r.id = x.role_id
+ CROSS APPLY OPENJSON(r.permissions) j;
+GO
+
+-- What a person is on one project comes from a fixed list (shared/types.ts TEAM_ROLES). The project manager is the
+-- one who runs it, nobody else. A task assignee, who sees the project once a task is theirs, is written 'Member':
+-- that is what it was called before, and the word stays in this column so an older version of the application
+-- reads every team the way it did (the application shows it as Task assignee: server/visibility.ts).
 UPDATE m SET role = N'Member'
   FROM dbo.project_members m
- WHERE role NOT IN (N'Project manager', N'Team lead', N'Member', N'Subject matter expert', N'Stakeholder / Reviewer', N'PMO coordinator')
+ WHERE role NOT IN (N'Project manager', N'Team member', N'Member', N'FYI', N'Team lead', N'Subject matter expert', N'Stakeholder / Reviewer', N'PMO coordinator')
     OR (role = N'Project manager' AND NOT EXISTS (SELECT 1 FROM dbo.projects p WHERE p.id = m.project_id AND p.manager_id = m.user_id));
 GO
 UPDATE m SET role = N'Project manager'
@@ -886,6 +951,7 @@ CREATE OR ALTER TRIGGER dbo.trg_users_delete ON dbo.users INSTEAD OF DELETE AS
 BEGIN
   SET NOCOUNT ON;
   DELETE FROM dbo.sessions WHERE user_id IN (SELECT id FROM deleted);
+  DELETE FROM dbo.user_roles WHERE user_id IN (SELECT id FROM deleted);
   DELETE FROM dbo.project_members WHERE user_id IN (SELECT id FROM deleted);
   DELETE FROM dbo.task_coowners WHERE user_id IN (SELECT id FROM deleted);
   DELETE FROM dbo.notifications WHERE user_id IN (SELECT id FROM deleted);

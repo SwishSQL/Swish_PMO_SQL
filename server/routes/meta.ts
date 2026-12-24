@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import { Router } from 'express';
 import type { Request } from 'express';
 import { db } from '../db';
-import { HttpError, SESSION_COOKIE, canManageAccounts, isOwner, issueInvite, requireAccountManager, requirePermission, route } from '../auth';
+import { endSessions, HttpError, SESSION_COOKIE, canManageAccounts, isOwner, issueInvite, requireAccountManager, requirePermission, route } from '../auth';
 import { runFollowups } from '../followup';
 import { runRecommendations } from '../recommend';
 import { mapDepartment, mapQuarter, mapRole, mapTask, mapUser } from '../mappers';
@@ -13,9 +13,12 @@ import {
   ADMIN_ROLE_ID,
   COMPANY_DOMAIN,
   PERMISSION_KEYS,
+  ROLE_KINDS,
   isCompanyEmail,
   normalizePermissions,
 } from '../../shared/permissions';
+import type { RoleKind } from '../../shared/permissions';
+import { assertHasRole, holders, legacyRole, permissionsOf, readRoles, rolesOfRow, roleListSql, sameRoles, saveRoles, startingRoles, userRow, withAdmin } from '../roles';
 import { logActivity } from '../service';
 import { directory, linkPeople, mergeName } from '../people';
 import { buildBackup } from '../backup';
@@ -55,7 +58,7 @@ metaRouter.get(
   '/meta',
   route(async (req, res) => {
     const [users, departments, quarters, roles, holidays] = await Promise.all([
-      db.query('SELECT * FROM users ORDER BY name'),
+      db.query(`SELECT u.*, ${roleListSql('u')} FROM users u ORDER BY u.name`),
       db.query('SELECT * FROM departments ORDER BY color_slot, name'),
       db.query('SELECT * FROM quarters ORDER BY year, q'),
       db.query('SELECT * FROM roles ORDER BY protected DESC, created_at, name'),
@@ -138,15 +141,11 @@ function assertCanTouch(req: Request, target: { email: string; is_system_admin: 
   if (target.is_system_admin) throw new HttpError(403, 'Only the owner can change a system admin account.');
 }
 
-async function roleExists(id: string): Promise<boolean> {
-  const { rows } = await db.query('SELECT 1 FROM roles WHERE id = $1', [id]);
-  return rows.length > 0;
-}
-
+/** The account with its roles (company_role_id, and role_list for the system roles). */
 async function loadUser(id: number) {
-  const { rows } = await db.query('SELECT * FROM users WHERE id = $1', [id]);
-  if (!rows[0]) throw new HttpError(404, 'User not found.');
-  return rows[0];
+  const row = await userRow(db, id);
+  if (!row) throw new HttpError(404, 'User not found.');
+  return row;
 }
 
 /**
@@ -154,11 +153,10 @@ async function loadUser(id: number) {
  * Department head and giving them a department is enough, they become the head of that department when it has none.
  * Returns the department's name when it happened.
  */
-async function linkHeadIfFree(user: { id: number; role_id: string; department_id: number | null; active: boolean }, replace = false): Promise<string | null> {
+async function linkHeadIfFree(user: { id: number; department_id: number | null; active: boolean }, replace = false): Promise<string | null> {
   if (!user.department_id || !user.active) return null;
-  const { rows: role } = await db.query('SELECT permissions FROM roles WHERE id = $1', [user.role_id]);
-  const perms = normalizePermissions(role[0]?.permissions);
-  // Only a role that starts projects in its own department (the PMO and the company owner start them anywhere).
+  const perms = await permissionsOf(db, user.id);
+  // Only someone whose roles start projects in their own department (the PMO and the company owner start them anywhere).
   if (!perms.includes('projects.create') || perms.includes('projects.edit_all') || perms.includes('projects.assign')) return null;
   // Replacing a head that is already there only when the admin asked for it (the "make head" box).
   const { rows } = await db.query(
@@ -203,6 +201,62 @@ metaRouter.post(
   }),
 );
 
+/** A photo as the page sends it: already cut square and made small there. What it is, is read from its first bytes. */
+function readPhoto(value: unknown): { data: Buffer; mime: string } {
+  const m = typeof value === 'string' ? /^data:image\/[a-z]+;base64,([A-Za-z0-9+/]+={0,2})$/.exec(value) : null;
+  const data = m ? Buffer.from(m[1], 'base64') : Buffer.alloc(0);
+  const mime =
+    data.subarray(0, 3).toString('hex') === 'ffd8ff' ? 'image/jpeg'
+    : data.subarray(0, 8).toString('hex') === '89504e470d0a1a0a' ? 'image/png'
+    : data.subarray(0, 4).toString('latin1') === 'RIFF' && data.subarray(8, 12).toString('latin1') === 'WEBP' ? 'image/webp'
+    : null;
+  if (!mime) throw new HttpError(400, 'Choose a JPG, PNG or WebP picture.');
+  if (data.length > 400_000) throw new HttpError(400, 'The picture is too large.');
+  return { data, mime };
+}
+
+/** My own photo: put or replace it, or take it off. Nobody sets another person's. */
+metaRouter.post(
+  '/me/photo',
+  route(async (req, res) => {
+    const { data, mime } = readPhoto(req.body?.image);
+    await db.tx(async (q) => {
+      await q.query('DELETE FROM user_photos WHERE user_id = $1', [req.user!.id]);
+      await q.query('INSERT INTO user_photos (user_id, mime, image) VALUES ($1, $2, $3)', [req.user!.id, mime, data]);
+      await q.query('UPDATE users SET photo_at = SYSDATETIMEOFFSET() WHERE id = $1', [req.user!.id]);
+    });
+    res.json({ ok: true });
+  }),
+);
+
+metaRouter.delete(
+  '/me/photo',
+  route(async (req, res) => {
+    await db.tx(async (q) => {
+      await q.query('DELETE FROM user_photos WHERE user_id = $1', [req.user!.id]);
+      await q.query('UPDATE users SET photo_at = NULL WHERE id = $1', [req.user!.id]);
+    });
+    res.json({ ok: true });
+  }),
+);
+
+/** Anyone signed in may see a colleague's photo. The address carries its version, so the browser may keep it. */
+metaRouter.get(
+  '/users/:id/photo',
+  route(async (req, res) => {
+    const id = Number(req.params.id);
+    const { rows } = Number.isInteger(id) && id > 0 && id <= 2147483647 ? await db.query('SELECT mime, image FROM user_photos WHERE user_id = $1', [id]) : { rows: [] };
+    if (!rows[0]) {
+      res.status(404).json({ error: 'No photo.' });
+      return;
+    }
+    res.setHeader('Content-Type', rows[0].mime);
+    res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
+    res.removeHeader('Pragma');
+    res.send(Buffer.from(rows[0].image));
+  }),
+);
+
 metaRouter.post(
   '/users',
   manage,
@@ -212,24 +266,34 @@ metaRouter.post(
     const name = str(req.body?.name, 'Name', 120);
     const systemAdmin = req.body?.systemAdmin === true;
     if (systemAdmin && !isOwner(req.user!.email)) throw new HttpError(403, 'Only the owner can appoint a system admin.');
-    // A system admin is a full PMO admin as well.
-    const roleId = isOwner(email) || systemAdmin ? ADMIN_ROLE_ID : str(req.body?.roleId ?? 'member', 'Role', 60);
-    if (!(await roleExists(roleId))) throw new HttpError(400, 'That role does not exist.');
+    // A company role (one at most) and system roles. Nothing said: a team member. A system admin is a full PMO
+    // admin as well, and so is the owner.
+    const adminAccount = isOwner(email) || systemAdmin;
+    let roles = await readRoles(db, req.body ?? {}, null);
+    if (!roles) {
+      const start = adminAccount ? { companyRoleId: null, roleIds: [] } : await startingRoles(db);
+      if (!start) throw new HttpError(400, 'Give the person a company role or at least one system role.');
+      roles = start;
+    }
+    if (adminAccount) roles = withAdmin(roles);
+    assertHasRole(roles);
+    const chosen = roles;
     const exists = await db.query('SELECT 1 FROM users WHERE lower(email) = $1', [email]);
     if (exists.rows.length) throw new HttpError(409, 'Someone already uses that email.');
     const { user, inviteToken } = await db.tx(async (q) => {
       const { rows } = await q.query(
         `INSERT INTO users (email, name, role_id, title, department_id, must_set_password, created_by, is_system_admin)
-         OUTPUT INSERTED.*
+         OUTPUT INSERTED.id
          VALUES ($1, $2, $3, $4, $5, 1, $6, $7)`,
-        [email, name, roleId, optStr(req.body?.title, 'Title', 120), optInt(req.body?.departmentId, 'Department'), req.user!.id, systemAdmin],
+        [email, name, legacyRole(chosen), optStr(req.body?.title, 'Title', 120), optInt(req.body?.departmentId, 'Department'), req.user!.id, systemAdmin],
       );
+      await saveRoles(q, rows[0].id, chosen);
       const invite = await issueInvite(q, rows[0].id, req.user!.id);
-      return { user: { ...rows[0], invite_expires_at: invite.expires }, inviteToken: invite.token };
+      return { user: { ...(await userRow(q, rows[0].id)), invite_expires_at: invite.expires }, inviteToken: invite.token };
     });
     // Before launch the setup email can wait: sent later from the Users page, one by one or to everyone at once.
     const hold = req.body?.sendEmail === false;
-    await logActivity(db, null, req.user!.id, 'user.created', { email, roleId, systemAdmin, held: hold });
+    await logActivity(db, null, req.user!.id, 'user.created', { email, roleId: legacyRole(chosen), companyRoleId: chosen.companyRoleId, roleIds: chosen.roleIds, systemAdmin, held: hold });
     const linkedHeadOf = await linkHeadIfFree(user, req.body?.makeHead === true);
     if (linkedHeadOf) await logActivity(db, null, req.user!.id, 'department.head_linked', { email, department: linkedHeadOf });
     await linkPeople();
@@ -281,7 +345,7 @@ metaRouter.post(
         'UPDATE users SET password_hash = NULL, must_set_password = 1, temp_password = 0, temp_password_expires_at = NULL, temp_password_sent_at = NULL WHERE id = $1',
         [id],
       );
-      await db.query('DELETE FROM sessions WHERE user_id = $1', [id]);
+      await endSessions(db, id, 'an admin sent a new setup link');
     }
     const invite = await issueInvite(db, id, req.user!.id);
     await logActivity(db, null, req.user!.id, 'user.invite_link', { email: cur.email });
@@ -331,13 +395,18 @@ metaRouter.patch(
       if (owner) throw new HttpError(400, 'The owner is always a system admin.');
       set('is_system_admin', nextAdmin);
     }
-    let nextRole: string = 'roleId' in b ? str(b.roleId, 'Role', 60) : cur.role_id;
-    if (nextAdmin) nextRole = ADMIN_ROLE_ID;
-    if (nextRole !== cur.role_id) {
-      if (owner) throw new HttpError(400, 'The owner account always keeps the PMO admin role.');
-      if (!(await roleExists(nextRole))) throw new HttpError(400, 'That role does not exist.');
-      if (id === req.user!.id) throw new HttpError(400, 'You cannot change your own role.');
-      set('role_id', nextRole);
+    // Roles: a company role (one at most) and the system roles. The owner and a system admin always keep PMO admin.
+    const curRoles = rolesOfRow(cur);
+    const asked = await readRoles(db, b, curRoles);
+    if (asked && owner && !asked.roleIds.includes(ADMIN_ROLE_ID)) throw new HttpError(400, 'The owner account always keeps the PMO admin role.');
+    let nextRoles = asked ?? curRoles;
+    if (nextAdmin || owner) nextRoles = withAdmin(nextRoles);
+    const rolesChanged = !sameRoles(nextRoles, curRoles);
+    if (rolesChanged) {
+      // Nobody changes their own roles. The owner apart: nobody else may change the owner's, PMO admin stays theirs
+      // whatever they pick, and it already allows everything, so they gain nothing by it.
+      if (id === req.user!.id && !owner) throw new HttpError(400, 'You cannot change your own role.');
+      assertHasRole(nextRoles);
     }
     const nextActive: boolean = 'active' in b ? Boolean(b.active) : cur.active;
     if ('active' in b && nextActive !== cur.active) {
@@ -345,14 +414,23 @@ metaRouter.patch(
       if (id === req.user!.id) throw new HttpError(400, 'You cannot switch off your own account.');
       set('active', nextActive);
     }
-    if (!sets.length) throw new HttpError(400, 'Nothing to change.');
-    const { rows } = await db.query(`UPDATE users SET ${sets.join(', ')} OUTPUT INSERTED.* WHERE id = $1`, vals);
-    if (!nextActive) await db.query('DELETE FROM sessions WHERE user_id = $1', [id]);
-    await logActivity(db, null, req.user!.id, 'user.updated', { email: rows[0].email, fields: Object.keys(b), ...(emailFrom ? { emailFrom, emailTo: rows[0].email } : {}) });
+    if (!sets.length && !rolesChanged) throw new HttpError(400, 'Nothing to change.');
+    const rows = await db.tx(async (q) => {
+      if (sets.length) await q.query(`UPDATE users SET ${sets.join(', ')} WHERE id = $1`, vals);
+      if (rolesChanged) await saveRoles(q, id, nextRoles);
+      return [await userRow(q, id)];
+    });
+    if (!nextActive) await endSessions(db, id, 'account switched off');
+    await logActivity(db, null, req.user!.id, 'user.updated', {
+      email: rows[0].email,
+      fields: Object.keys(b),
+      ...(emailFrom ? { emailFrom, emailTo: rows[0].email } : {}),
+      ...(rolesChanged ? { companyRoleId: nextRoles.companyRoleId, roleIds: nextRoles.roleIds } : {}),
+    });
     // The org chart keeps the same name, department and position.
     if ('name' in b || 'departmentId' in b || 'title' in b || emailFrom) await syncStaffFromAccount(db, id, emailFrom);
     if ('name' in b || nextActive) await linkPeople();
-    const linkedHeadOf = 'roleId' in b || 'departmentId' in b || b.makeHead === true ? await linkHeadIfFree(rows[0], b.makeHead === true) : null;
+    const linkedHeadOf = rolesChanged || 'departmentId' in b || b.makeHead === true ? await linkHeadIfFree(rows[0], b.makeHead === true) : null;
     if (linkedHeadOf) await logActivity(db, null, req.user!.id, 'department.head_linked', { email: cur.email, department: linkedHeadOf });
     res.json({ ...mapUser(rows[0]), linkedHeadOf });
   }),
@@ -387,7 +465,7 @@ metaRouter.get(
 
 /**
  * Deletes an account for good. Never the owner and never yourself, and a system admin only by the owner. A person
- * who owns projects or heads a department cannot be deleted until those have someone else (deactivating keeps
+ * who manages projects or heads a department cannot be deleted until those have someone else (deactivating keeps
  * everything and is the way to let someone go for now). Their sessions, notifications and team places go with
  * them. What they did stays in the history without their name, and their open tasks become unassigned (the
  * name written on the task stays, so a new account with that name picks them up again).
@@ -404,7 +482,7 @@ metaRouter.delete(
     const f = await footprint(id);
     if (f.projects.length || f.departments.length) {
       const parts = [
-        f.projects.length ? `owns ${f.projects.length} project${f.projects.length > 1 ? 's' : ''} (${f.projects.map((p) => p.code).join(', ')})` : '',
+        f.projects.length ? `manages ${f.projects.length} project${f.projects.length > 1 ? 's' : ''} (${f.projects.map((p) => p.code).join(', ')})` : '',
         f.departments.length ? `heads ${f.departments.length} department${f.departments.length > 1 ? 's' : ''} (${f.departments.map((d) => d.name).join(', ')})` : '',
       ].filter(Boolean);
       throw new HttpError(409, `${cur.name} ${parts.join(' and ')}. Give those to someone else first, or deactivate the account instead.`);
@@ -430,7 +508,7 @@ metaRouter.post(
         'UPDATE users SET password_hash = NULL, must_set_password = 1, temp_password = 0, temp_password_expires_at = NULL, temp_password_sent_at = NULL WHERE id = $1',
         [id],
       );
-      await q.query('DELETE FROM sessions WHERE user_id = $1', [id]);
+      await endSessions(q, id, 'password reset by an admin');
       return issueInvite(q, id, req.user!.id);
     });
     await logActivity(db, null, req.user!.id, 'user.password_reset', { email: cur.email });
@@ -529,6 +607,11 @@ function slug(name: string): string {
   );
 }
 
+function kindFrom(v: unknown): RoleKind {
+  if (!(ROLE_KINDS as readonly string[]).includes(String(v))) throw new HttpError(400, 'A role is a company role or a system role.');
+  return v as RoleKind;
+}
+
 function permissionsFrom(req: Request) {
   const list = normalizePermissions(req.body?.permissions);
   if (!Array.isArray(req.body?.permissions)) throw new HttpError(400, 'Permissions must be a list.');
@@ -543,11 +626,12 @@ metaRouter.post(
     let id = slug(name);
     const { rows: taken } = await db.query('SELECT id FROM roles WHERE id LIKE $1', [`${id}%`]);
     if (taken.some((r) => r.id === id)) id = `${id}-${taken.length + 1}`;
+    const kind = kindFrom(req.body?.kind ?? 'system');
     const { rows } = await db.query(
-      'INSERT INTO roles (id, name, name_ar, permissions) OUTPUT INSERTED.* VALUES ($1, $2, $3, $4)',
-      [id, name, optStr(req.body?.nameAr, 'Arabic name', 60) ?? '', JSON.stringify(permissionsFrom(req))],
+      'INSERT INTO roles (id, name, name_ar, permissions, kind) OUTPUT INSERTED.* VALUES ($1, $2, $3, $4, $5)',
+      [id, name, optStr(req.body?.nameAr, 'Arabic name', 60) ?? '', JSON.stringify(permissionsFrom(req)), kind],
     );
-    await logActivity(db, null, req.user!.id, 'role.created', { id, name });
+    await logActivity(db, null, req.user!.id, 'role.created', { id, name, kind });
     res.status(201).json(mapRole(rows[0]));
   }),
 );
@@ -571,9 +655,44 @@ metaRouter.patch(
     if ('permissions' in (req.body ?? {})) {
       set('permissions', JSON.stringify(permissionsFrom(req)));
     }
+    // A role changes kind with the people who hold it: a company role is one per person, a system role one of several.
+    const kind: RoleKind = 'kind' in (req.body ?? {}) ? kindFrom(req.body.kind) : cur[0].kind;
+    const kindChanged = kind !== cur[0].kind;
+    if (kindChanged) set('kind', kind);
     if (!sets.length) throw new HttpError(400, 'Nothing to change.');
-    const { rows } = await db.query(`UPDATE roles SET ${sets.join(', ')} OUTPUT INSERTED.* WHERE id = $1`, vals);
-    await logActivity(db, null, req.user!.id, 'role.updated', { id });
+    const rows = await db.tx(async (q) => {
+      if (kindChanged && kind === 'company') {
+        const { rows: clash } = await q.query(
+          `SELECT COUNT(*) AS n FROM users u JOIN user_roles ur ON ur.user_id = u.id AND ur.role_id = $1 WHERE u.company_role_id IS NOT NULL AND u.company_role_id <> $1`,
+          [id],
+        );
+        if (clash[0].n > 0) throw new HttpError(400, `${clash[0].n} of the people on this role already have a company role, and a person holds one only. Change theirs first.`);
+      }
+      const { rows: saved } = await q.query(`UPDATE roles SET ${sets.join(', ')} OUTPUT INSERTED.* WHERE id = $1`, vals);
+      if (kindChanged && kind === 'company') {
+        await q.query('UPDATE u SET company_role_id = $1 FROM users u JOIN user_roles ur ON ur.user_id = u.id AND ur.role_id = $1', [id]);
+        await q.query('DELETE FROM user_roles WHERE role_id = $1', [id]);
+      } else if (kindChanged) {
+        await q.query('INSERT INTO user_roles (user_id, role_id) SELECT u.id, $1 FROM users u WHERE u.company_role_id = $1 AND NOT EXISTS (SELECT 1 FROM user_roles x WHERE x.user_id = u.id AND x.role_id = $1)', [id]);
+        await q.query('UPDATE users SET company_role_id = NULL WHERE company_role_id = $1', [id]);
+      }
+      // users.role_id, the single role of before, follows for the people moved, by the rule saveRoles keeps: PMO
+      // admin, else the company role, else a system role (the one it was, when they still hold it).
+      if (kindChanged) {
+        await q.query(
+          `UPDATE u SET role_id = CASE
+                   WHEN EXISTS (SELECT 1 FROM user_roles a WHERE a.user_id = u.id AND a.role_id = $2) THEN $2
+                   WHEN u.company_role_id IS NOT NULL THEN u.company_role_id
+                   WHEN EXISTS (SELECT 1 FROM user_roles k WHERE k.user_id = u.id AND k.role_id = u.role_id) THEN u.role_id
+                   ELSE COALESCE((SELECT MIN(x.role_id) FROM user_roles x WHERE x.user_id = u.id), u.role_id) END
+             FROM users u
+            WHERE u.company_role_id = $1 OR EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id AND ur.role_id = $1)`,
+          [id, ADMIN_ROLE_ID],
+        );
+      }
+      return saved;
+    });
+    await logActivity(db, null, req.user!.id, 'role.updated', { id, ...(kindChanged ? { kind } : {}) });
     res.json(mapRole(rows[0]));
   }),
 );
@@ -586,8 +705,8 @@ metaRouter.delete(
     const { rows: cur } = await db.query('SELECT protected FROM roles WHERE id = $1', [id]);
     if (!cur[0]) throw new HttpError(404, 'Role not found.');
     if (cur[0].protected) throw new HttpError(400, 'The PMO admin role cannot be removed.');
-    const { rows } = await db.query('SELECT COUNT(*) AS n FROM users WHERE role_id = $1', [id]);
-    if (rows[0].n > 0) throw new HttpError(400, `Move the ${rows[0].n} people on this role to another role first.`);
+    const n = await holders(db, id);
+    if (n > 0) throw new HttpError(400, `Move the ${n} people on this role to another role first.`);
     await db.query('DELETE FROM roles WHERE id = $1', [id]);
     await logActivity(db, null, req.user!.id, 'role.deleted', { id });
     res.json({ ok: true });

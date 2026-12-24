@@ -21,7 +21,7 @@ import { milestoneTone } from '../lib/milestoneTone';
 import { fmtDate, fmtMonth, initials } from '../lib/format';
 import { safeGet, safeSet, useApp } from '../lib/app';
 import { useCalendar } from '../lib/calendar';
-import { Segmented, useTooltip } from './ui';
+import { Avatar, Segmented, useTooltip } from './ui';
 
 export interface PlanState {
   tasks: Task[];
@@ -452,9 +452,13 @@ export function Gantt(props: Props) {
                   <div className="num">{tk.progress}</div>
                   <div style={{ padding: 0, display: 'grid', placeItems: 'center' }}>
                     {(owner?.name ?? tk.ownerName) && (
-                      <span className="avatar avatar-sm" title={[owner?.name ?? tk.ownerName, tk.coOwners].filter(Boolean).join(' + ')}>
-                        {initials(owner?.name ?? tk.ownerName ?? '')}
-                      </span>
+                      owner ? (
+                        <Avatar user={owner} size="sm" title={[owner.name, tk.coOwners].filter(Boolean).join(' + ')} />
+                      ) : (
+                        <span className="avatar avatar-sm" title={[tk.ownerName, tk.coOwners].filter(Boolean).join(' + ')}>
+                          {initials(tk.ownerName ?? '')}
+                        </span>
+                      )
                     )}
                   </div>
                 </div>

@@ -1,7 +1,7 @@
 import type { Queryable } from './db';
 import { HttpError } from './auth';
 import { db } from './db';
-import { projectVisibleSql } from './visibility';
+import { projectVisibleSql, teamRoleOf } from './visibility';
 import {
   mapActivity,
   mapClosure,
@@ -48,6 +48,8 @@ const SUMMARY_SQL = `
         AND t.status NOT IN ('done','cancelled')
         ORDER BY CASE WHEN t.update_comment_on IS NULL THEN 1 ELSE 0 END, t.update_comment_on DESC, t.end_date) AS last_comment,
     (SELECT max(u.week_start) FROM status_updates u WHERE u.project_id = p.id) AS last_update_week,
+    (SELECT CONVERT(CHAR(10), CAST(MAX(c.decided_at) AT TIME ZONE 'Arab Standard Time' AS DATE), 23) FROM closure_requests c
+      WHERE c.project_id = p.id AND c.status = 'approved') AS closed_on,
     (SELECT count(*) FROM risks r WHERE r.project_id = p.id AND r.status <> 'closed') AS open_risks,
     -- The committed finish and the slip against it, read from the items that have a baseline: an item added or
     -- re-dated by an approved change brings its own baseline, which the first baseline of the project never saw.
@@ -89,8 +91,8 @@ export async function listProjects(quarterId: number | null, visibleTo: number |
   const blocks = await blockedByMap();
   return rows.map((r) => {
     const p = mapProject({ ...r, milestones: normaliseMilestones(r.milestones) });
-    const { description, objective, scope, baselineStart, createdAt, updatedAt, ...summary } = p;
-    void description, objective, scope, baselineStart, createdAt, updatedAt;
+    const { description, objective, scope, baselineStart, createdAt, updatedAt, departmentIds, allDepartments, ...summary } = p;
+    void description, objective, scope, baselineStart, createdAt, updatedAt, departmentIds, allDepartments;
     return { ...summary, blockedBy: blocks.get(p.id) ?? [] };
   });
 }
@@ -99,7 +101,7 @@ export async function loadDetail(projectId: number): Promise<ProjectDetail | nul
   const { rows } = await db.query(`${SUMMARY_SQL} WHERE p.id = $1`, [projectId]);
   if (!rows[0]) return null;
   const project = mapProject({ ...rows[0], milestones: normaliseMilestones(rows[0].milestones) });
-  const [members, tasks, deps, updates, notes, risks, activity, closure] = await Promise.all([
+  const [members, tasks, deps, updates, notes, risks, activity, closure, beneficiaries] = await Promise.all([
     db.query('SELECT user_id, role FROM project_members WHERE project_id = $1 ORDER BY role, user_id', [projectId]),
     db.query('SELECT * FROM tasks WHERE project_id = $1 ORDER BY sort, id', [projectId]),
     db.query('SELECT * FROM task_dependencies WHERE project_id = $1', [projectId]),
@@ -125,7 +127,9 @@ export async function loadDetail(projectId: number): Promise<ProjectDetail | nul
         WHERE c.project_id = $1 ORDER BY c.created_at DESC, c.id DESC`,
       [projectId],
     ),
+    db.query('SELECT department_id FROM project_departments WHERE project_id = $1 ORDER BY department_id', [projectId]),
   ]);
+  project.departmentIds = beneficiaries.rows.map((r) => r.department_id as number);
   const allNotes = notes.rows.map(mapNote);
   const notesByUpdate = new Map<number, ReturnType<typeof mapNote>[]>();
   for (const n of allNotes) {
@@ -136,7 +140,7 @@ export async function loadDetail(projectId: number): Promise<ProjectDetail | nul
   }
   return {
     project,
-    members: members.rows.map((m) => ({ userId: m.user_id, role: m.role })),
+    members: members.rows.map((m) => ({ userId: m.user_id, role: teamRoleOf(m.role) })),
     tasks: tasks.rows.map(mapTask),
     dependencies: deps.rows.map(mapDependency),
     updates: updates.rows.map((u) => mapUpdate(u, notesByUpdate.get(u.id) ?? [])),

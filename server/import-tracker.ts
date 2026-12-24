@@ -132,7 +132,7 @@ async function main() {
   await db.tx(async (q) => {
     const deptRows = (await q.query('SELECT id, name FROM departments')).rows as { id: number; name: string }[];
     const depts = new Map(deptRows.map((d) => [norm(d.name), d.id]));
-    const owner = (await q.query(`SELECT TOP (1) id FROM users WHERE role_id = 'admin' ORDER BY id`)).rows[0]?.id ?? null;
+    const owner = (await q.query(`SELECT TOP (1) u.id FROM users u WHERE u.role_id = 'admin' OR EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id AND ur.role_id = 'admin') ORDER BY u.id`)).rows[0]?.id ?? null;
     const deptFor = async (category: string | null): Promise<number> => {
       const name = category ?? 'Unassigned';
       const hit = depts.get(norm(name));
@@ -176,8 +176,10 @@ async function main() {
       const baselineStart = iso(p['Original Start']) ?? start;
       const baselineEnd = iso(p['Original Target']) ?? target;
       const sponsor = cleanName(p['Executive Sponsor']);
-      const ownerName = cleanName(p['Project Owner']);
-      countAlias(p['Project Owner']);
+      // The tracker calls the column Project Owner; a workbook exported from this app calls it Project Manager.
+      const ownerCell = p['Project Manager'] ?? p['Project Owner'];
+      const ownerName = cleanName(ownerCell);
+      countAlias(ownerCell);
       if (ownerName) people.add(ownerName);
       if (sponsor) people.add(sponsor);
 

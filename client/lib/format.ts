@@ -58,15 +58,31 @@ export function relativeDays(iso: string, today: string, lang: Lang): string {
   return rtf.format(Math.round(diff / 7), 'week');
 }
 
+/**
+ * How far a day is from today, in the unit a person would say it: days up to two weeks, weeks up to ten, then months
+ * ('in 3 weeks', '5 days ago', 'today').
+ */
+export function timeAway(iso: string, today: string, lang: Lang): string {
+  const diff = toDay(iso) - toDay(today);
+  const rtf = new Intl.RelativeTimeFormat(locale(lang), { numeric: 'auto' });
+  const days = Math.abs(diff);
+  if (days < 14) return rtf.format(diff, 'day');
+  if (days < 70) return rtf.format(Math.round(diff / 7), 'week');
+  return rtf.format(Math.round(diff / 30.44), 'month');
+}
+
 const TEAM_ROLE_AR: Record<string, string> = {
   'Project manager': 'مدير المشروع',
+  'Team member': 'عضو فريق',
+  'Task assignee': 'مكلَّف بمهمة',
+  FYI: 'للاطلاع (FYI)',
   'Team lead': 'قائد فريق',
-  Member: 'عضو',
   'Subject matter expert': 'خبير متخصص',
   'Stakeholder / Reviewer': 'صاحب مصلحة / مراجع',
   'PMO coordinator': 'منسق الـPMO',
 };
-/** A team role, in the reader's language. */
+/** A person's role on one project, in the reader's language. 'Member' is how the task assignee was written before. */
 export function teamRoleLabel(role: string, lang: Lang): string {
-  return lang === 'ar' ? (TEAM_ROLE_AR[role] ?? role) : role;
+  const r = role === 'Member' ? 'Task assignee' : role;
+  return lang === 'ar' ? (TEAM_ROLE_AR[r] ?? r) : r;
 }

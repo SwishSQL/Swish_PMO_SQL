@@ -131,7 +131,7 @@ followupRouter.post(
   route(async (req, res) => {
     const taskId = idParam(req.params.taskId);
     const task = await taskInfo(taskId);
-    await assertCanEscalate(req, task.projectId, taskId, 'Only the PMO, the project owner and the person the task is given to can escalate it.');
+    await assertCanEscalate(req, task.projectId, taskId, 'Only the PMO, the project manager and the person the task is given to can escalate it.');
     if (task.kind === 'summary') throw new HttpError(400, 'Escalate a task or milestone, not a phase.');
     const note = optStr(req.body?.note, 'Note', 1000);
     // The next step of the ladder: one above the highest still open.
@@ -180,7 +180,7 @@ followupRouter.post(
     const { rows } = await db.query('SELECT * FROM escalations WHERE id = $1', [id]);
     if (!rows[0]) throw new HttpError(404, 'Escalation not found.');
     const task = await taskInfo(rows[0].task_id);
-    await assertCanEscalate(req, task.projectId, rows[0].task_id, 'Only the PMO, the project owner and the person the task is given to can close an escalation.');
+    await assertCanEscalate(req, task.projectId, rows[0].task_id, 'Only the PMO, the project manager and the person the task is given to can close an escalation.');
     if (rows[0].resolved_at) throw new HttpError(409, 'This escalation is already closed.');
     // Closing closes the whole line on this milestone: a lower step left open would climb straight back up.
     const { rows: closed } = await db.query('UPDATE escalations SET resolved_at = SYSDATETIMEOFFSET(), resolved_by = $2 OUTPUT INSERTED.* WHERE task_id = $1 AND resolved_at IS NULL', [rows[0].task_id, req.user!.id]);

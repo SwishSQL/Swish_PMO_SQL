@@ -1,35 +1,30 @@
 import { useState } from 'react';
-import { Plus, Trash } from '@phosphor-icons/react';
-import type { Initiative, Priority, ProjectDetail, ProjectDraftData, SavedProjectDraft } from '../../shared/types';
+import { CloudArrowUp, CloudCheck, CloudSlash } from '@phosphor-icons/react';
+import type { Initiative, Priority, ProjectDetail, ProjectDraftData, SavedProjectDraft, Stakeholder } from '../../shared/types';
 import { PRIORITIES } from '../../shared/types';
 import { addDays } from '../../shared/dates';
 import { PROJECT_PHASES } from '../../shared/phases';
-import type { ProjectPhase } from '../../shared/phases';
-import { STAGE_FIELDS, milestoneDateProblems, missingForCreation } from '../../shared/stageRequirements';
-import type { StageFieldKey } from '../../shared/stageRequirements';
+import { STAGE_FIELDS, hasBeneficiaries, missingForCreation, riskEntries } from '../../shared/stageRequirements';
+import type { RiskEntry, StageFieldKey } from '../../shared/stageRequirements';
 import { api } from '../api';
-import { useApp, useLoad } from '../lib/app';
+import { useApp, useLoad, useToast } from '../lib/app';
 import { useT } from '../lib/i18n';
 import { deptName } from '../lib/format';
-import { draftsChanged, phaseFor, useProjectDraft } from '../lib/projectDraft';
+import { draftsChanged, dropBackup, readBackup, useProjectDraft } from '../lib/projectDraft';
+import { STAGE_KEY, runningDepartment } from '../lib/projectPeople';
 import { Dialog, Field } from './ui';
 import { DateInput } from './DateInput';
 import { SponsorSelect } from './SponsorSelect';
-import { PeoplePicker } from './PeoplePicker';
+import { DepartmentsPicker } from './DepartmentsPicker';
+import { StakeholderPicker, stakeholderNames, stakeholdersFrom } from './StakeholderPicker';
+import { RiskRegister } from './RiskRegister';
+import { RunningDepartment } from './RunningDepartment';
 import { LearnMore } from './Tour';
 import { SearchSelect } from './SearchSelect';
 
 // A project is created in six slides: who and when, then one slide per lifecycle stage with what that stage must
-// state and its milestones. A slide opens the next only when it is complete; the server checks the same rules.
-
-type Milestone = { name: string; date: string; phase: ProjectPhase };
-const STAGE_KEY: Record<ProjectPhase, string> = {
-  Initiation: 'initiation',
-  Planning: 'planning',
-  Execution: 'execution',
-  'Monitoring & Control': 'monitoring',
-  Closure: 'closure',
-};
+// state. A slide opens the next only when it is complete; the server checks the same rules. Milestones are planned
+// afterwards, in the project's Plan tab.
 
 /** What a project started from a plan project begins with: its name, its link, and what the workbook says. */
 export interface ProjectPreset {
@@ -82,9 +77,62 @@ export interface ProgramTarget {
 
 const STARTERS = ['projects.start_plan', 'projects.edit_all', 'projects.create', 'projects.assign'] as const;
 
-export function NewProjectDialog({ onClose, onCreated, preset, program, onRequested, resume }: { onClose: () => void; onCreated: (id: number) => void; preset?: ProjectPreset; program?: ProgramTarget; onRequested?: () => void; resume?: SavedProjectDraft }) {
-  const { meta, quarterId, canCreateIn, can } = useApp();
+interface Props {
+  onClose: () => void;
+  onCreated: (id: number) => void;
+  preset?: ProjectPreset;
+  program?: ProgramTarget;
+  onRequested?: () => void;
+  resume?: SavedProjectDraft;
+}
+
+/** What the form can open with: a saved draft, or the copy kept on this device (which may have no draft yet). */
+type Resume = Omit<SavedProjectDraft, 'id'> & { id: number | null };
+
+const timeOf = (at: number, lang: string) => new Date(at).toLocaleTimeString(lang === 'ar' ? 'ar-KW-u-nu-latn' : 'en-GB', { hour: '2-digit', minute: '2-digit' });
+
+export function NewProjectDialog(props: Props) {
+  const { meta } = useApp();
+  const { resume, preset, program } = props;
+  // What did not reach the server last time, on this device.
+  const [backup, setBackup] = useState(() => (meta.viewingAs ? null : readBackup(meta.me.id)));
+  const [restored, setRestored] = useState<Resume | null>(() =>
+    resume && backup && backup.draftId === resume.id && backup.at > Date.parse(resume.updatedAt) ? { ...resume, data: backup.data } : null,
+  );
+  // Offered on a new form of the same kind (the same program, the same plan project), never put in by itself.
+  const offer =
+    !resume && !restored && backup && (backup.data.programId ?? null) === (program?.id ?? null) && (!preset || backup.data.initiativeId === preset.initiativeId) ? backup : null;
+  return (
+    <NewProjectForm
+      key={restored ? 'restored' : 'new'}
+      {...props}
+      resume={restored ?? resume}
+      unsynced={!!restored}
+      offer={offer && { name: offer.data.name, at: offer.at }}
+      onRestore={() => offer && setRestored({ id: offer.draftId, data: offer.data, planProject: null, program: null, updatedAt: new Date(offer.at).toISOString() })}
+      onDiscard={() => {
+        dropBackup(meta.me.id);
+        setBackup(null);
+      }}
+    />
+  );
+}
+
+function NewProjectForm({
+  onClose,
+  onCreated,
+  preset,
+  program,
+  onRequested,
+  resume,
+  unsynced,
+  offer,
+  onRestore,
+  onDiscard,
+}: Omit<Props, 'resume'> & { resume?: Resume; unsynced: boolean; offer: { name: string; at: number } | null; onRestore: () => void; onDiscard: () => void }) {
+  const { meta, quarterId, canCreateIn, can, userCan } = useApp();
   const { t, lang } = useT();
+  const toast = useToast();
   // From a program's page: in any department, under one of its plan projects or as a project of its own. Its
   // manager asks and the PMO approves; the PMO creates it at once.
   const asks = !!program && !can('projects.edit_all');
@@ -94,24 +142,32 @@ export function NewProjectDialog({ onClose, onCreated, preset, program, onReques
   const open = useLoad(() => (planOnly && !preset ? api.get<(Initiative & { portfolio: string; program: string })[]>('/api/transformation/open') : Promise.resolve([])), [planOnly, !!preset]);
   const kept = resume?.data;
   const [picked, setPicked] = useState<ProjectPreset | undefined>(kept ? (kept.initiativeId ? { initiativeId: kept.initiativeId, name: resume.planProject ?? kept.name } : undefined) : preset);
-  // Only the departments this person may start a project in; the owner defaults to that department's head.
+  // Only the departments this person may start a project in.
   const allowed = planOnly || program ? meta.departments : meta.departments.filter((d) => canCreateIn(d.id));
-  const ownerFor = (departmentId: number) =>
-    planOnly || program ? meta.me.id : (preset?.managerUserId ?? meta.departments.find((d) => d.id === departmentId)?.headUserId ?? meta.me.id);
+  const allowedIds = allowed.map((d) => d.id);
+  // Whoever creates a project is its project manager unless they choose someone else (a plan project keeps the one
+  // it was given to). Someone who may start a project but run none (the company owner, who changes nothing) names
+  // one. The project's department is the project manager's.
+  const runs = can('projects.edit_all') || can('projects.edit_own');
+  const pmDefault = planOnly || program ? meta.me.id : (preset?.managerUserId ?? (runs ? meta.me.id : 0));
+  const deptOfUser = (userId: number) => meta.users.find((u) => u.id === userId)?.departmentId ?? null;
+  const deptFor = (managerId: number) => (managerId ? runningDepartment(deptOfUser(managerId), meta.me.departmentId, allowedIds) : 0);
+  // A head of several departments says which of theirs it is.
+  const headsSeveral = !planOnly && !program && !can('projects.edit_all') && !can('projects.assign') && allowed.length > 1;
   const quarter = meta.quarters.find((q) => q.id === quarterId);
-  const firstDept = (allowed.find((d) => d.id === meta.me.departmentId) ?? allowed[0])?.id ?? 0;
-  // A draft may name a department or an owner that is no longer there to choose: the first slide opens and says so.
-  const lostDept = !!kept?.departmentId && !allowed.some((d) => d.id === kept.departmentId);
+  // A draft may name a department or a project manager that is no longer there to choose: the first slide opens and says so.
+  const lostDept = !!kept?.departmentId && !allowedIds.includes(kept.departmentId);
   const lostOwner = !!kept?.managerId && !meta.users.some((u) => u.id === kept.managerId && u.active);
-  const startDept = kept?.departmentId && !lostDept ? kept.departmentId : firstDept;
+  const startManager = planOnly ? meta.me.id : kept?.managerId && !lostOwner ? kept.managerId : pmDefault;
   const [step, setStep] = useState(lostDept || lostOwner ? 0 : (kept?.step ?? 0));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [form, setForm] = useState({
     name: kept?.name ?? preset?.name ?? '',
-    nameAr: kept?.nameAr ?? '',
-    departmentId: startDept,
-    managerId: planOnly ? meta.me.id : kept?.managerId && !lostOwner && !lostDept ? kept.managerId : ownerFor(startDept),
+    managerId: startManager,
+    departmentId: kept?.departmentId && !lostDept ? kept.departmentId : deptFor(startManager),
+    departmentIds: kept?.departmentIds ?? ([] as number[]),
+    allDepartments: kept?.allDepartments ?? false,
     sponsor: kept?.sponsor ?? '',
     priority: kept?.priority ?? ('medium' as Priority),
     quarterId: kept ? kept.quarterId : (quarterId ?? null),
@@ -122,10 +178,31 @@ export function NewProjectDialog({ onClose, onCreated, preset, program, onReques
   const [stage, setStage] = useState<Record<StageFieldKey, string>>(
     Object.fromEntries(Object.values(STAGE_FIELDS).flatMap((fs) => fs.map((f) => [f.key, kept?.stage[f.key] ?? (preset as Record<string, unknown> | undefined)?.[f.key] ?? '']))) as Record<StageFieldKey, string>,
   );
-  const [milestones, setMilestones] = useState<Milestone[]>(() => (kept?.milestones ?? []).map((m) => ({ ...m, phase: phaseFor(m.phase, m.date, kept!.startDate, kept!.endDate) })));
-  const draftData: ProjectDraftData = { ...form, stage, milestones, initiativeId: picked?.initiativeId ?? null, programId: program?.id ?? null, step };
-  const draft = useProjectDraft(draftData, resume?.id ?? null, setError);
+  // Key stakeholders: people picked with what each is, and names with no account (an older draft).
+  const [stake, setStake] = useState<{ team: Stakeholder[]; names: string[] }>(() => {
+    const written = stakeholdersFrom(kept?.stage.stakeholders ?? '', meta.users, kept?.team ?? []);
+    return kept?.team?.length ? { team: kept.team, names: written.names } : written;
+  });
+  // An older draft states a risk management strategy instead: it starts the register, so nothing typed is lost.
+  const [risks, setRisks] = useState<RiskEntry[]>(() =>
+    kept?.risks?.length ? kept.risks : kept?.stage.riskPlan?.trim() ? [{ title: kept.stage.riskPlan.trim().slice(0, 240), level: 'medium', action: '' }] : [],
+  );
+  const stakeholders = stakeholderNames(stake.team, stake.names, (userId) => meta.users.find((u) => u.id === userId)?.name);
+
+  const draftData: ProjectDraftData = {
+    ...form,
+    departmentId: form.departmentId || null,
+    managerId: form.managerId || null,
+    stage: { ...stage, stakeholders },
+    team: stake.team,
+    risks,
+    initiativeId: picked?.initiativeId ?? null,
+    programId: program?.id ?? null,
+    step,
+  };
+  const draft = useProjectDraft(draftData, resume?.id ?? null, setError, { unsynced, hold: !!offer });
   const set = <K extends keyof typeof form>(k: K, v: (typeof form)[K]) => setForm((f) => ({ ...f, [k]: v }));
+  const chooseManager = (managerId: number) => setForm((f) => ({ ...f, managerId, departmentId: deptFor(managerId) }));
 
   const choosePlan = (id: number) => {
     const it = (program?.initiatives ?? open.data ?? []).find((x) => x.id === id);
@@ -139,9 +216,19 @@ export function NewProjectDialog({ onClose, onCreated, preset, program, onReques
   const pickList = program ? program.initiatives : planOnly && !preset ? open.data : null;
   const taken = !!resume && !!picked && !!pickList && !pickList.some((i) => i.id === picked.initiativeId);
   const takenOption = taken && <option value={picked.initiativeId}>{picked.name}</option>;
-  const body = { ...form, ...stage, phases: [...PROJECT_PHASES], milestones: milestones.filter((m) => m.name.trim()), ...(picked ? { initiativeId: picked.initiativeId } : {}), ...(program ? { programId: program.id } : {}), ...(draft.id ? { draftId: draft.id } : {}) };
-  const missing = [...missingForCreation(body, lang === 'ar' ? 'ar' : 'en'), ...milestoneDateProblems(body, lang === 'ar' ? 'ar' : 'en')];
-  const basicsOk = (!planOnly || !!picked) && !taken && form.name.trim().length > 0 && form.departmentId > 0 && !!form.sponsor.trim() && !!form.startDate && !!form.endDate && form.endDate >= form.startDate;
+  const body = {
+    ...form,
+    ...stage,
+    stakeholders,
+    team: stake.team,
+    risks: riskEntries(risks),
+    phases: [...PROJECT_PHASES],
+    ...(picked ? { initiativeId: picked.initiativeId } : {}),
+    ...(program ? { programId: program.id } : {}),
+  };
+  const missing = missingForCreation(body, lang === 'ar' ? 'ar' : 'en');
+  const basicsOk =
+    (!planOnly || !!picked) && !taken && form.name.trim().length > 0 && form.managerId > 0 && form.departmentId > 0 && hasBeneficiaries(form) && !!form.sponsor.trim() && !!form.startDate && !!form.endDate && form.endDate >= form.startDate;
   const phaseOf = (i: number) => PROJECT_PHASES[i - 1];
   const slideMissing = (i: number) => (i === 0 ? (basicsOk ? [] : [t('stageBasicsMissing')]) : missing.filter((m) => m.phase === phaseOf(i)).flatMap((m) => m.items));
   const labels = [t('basics'), ...PROJECT_PHASES.map((p) => t(`stage_${STAGE_KEY[p]}` as never))];
@@ -151,31 +238,47 @@ export function NewProjectDialog({ onClose, onCreated, preset, program, onReques
     setBusy(true);
     setError(null);
     try {
-      const detail = await api.post<ProjectDetail | { requested: true; id: number }>('/api/projects', body);
-      if (draft.id) draftsChanged();
+      const draftId = await draft.stop();
+      const detail = await api.post<ProjectDetail | { requested: true; id: number }>('/api/projects', { ...body, ...(draftId ? { draftId } : {}) });
+      if (!offer) dropBackup(meta.me.id);
+      if (draftId) draftsChanged();
       if ('requested' in detail) onRequested?.();
       else onCreated(detail.project.id);
     } catch (e) {
+      draft.goOn();
       setError((e as Error).message);
       setBusy(false);
     }
   };
 
   const here = slideMissing(step);
+  const StateIcon = draft.status === 'local' ? CloudSlash : draft.status === 'saving' ? CloudArrowUp : CloudCheck;
+
   return (
     <Dialog
       title={program ? t('prNewIn', { name: program.name }) : t('newProject')}
-      onClose={onClose}
-      unsaved={{ dirty: draft.dirty && !busy, label: form.name.trim() || t('newProject'), save: draft.save }}
+      onClose={() => {
+        if (draft.kept()) toast(t('draftKept'));
+        onClose();
+      }}
+      unsaved={{ dirty: draft.dirty && !busy, label: form.name.trim() || t('newProject'), save: draft.save, discard: draft.discard }}
       width={760}
       footer={
         <>
           <LearnMore page="newproject" />
-          {(error || (here.length > 0 && step > 0)) && (
-            <span className="field-error" style={{ marginInlineEnd: 'auto', alignSelf: 'center' }} role="alert">
-              {error ?? `${t('stillNeeded')}: ${here.join(', ')}`}
-            </span>
-          )}
+          <span className="np-foot-note">
+            {(error || (here.length > 0 && step > 0)) && (
+              <span className="field-error" role="alert">
+                {error ?? `${t('stillNeeded')}: ${here.join(', ')}`}
+              </span>
+            )}
+            {draft.status !== 'idle' && (
+              <span className="draft-state" data-state={draft.status} role="status">
+                <StateIcon size={14} aria-hidden />
+                {draft.status === 'saving' ? t('draftSaving') : draft.status === 'local' ? t('draftLocalOnly') : t('draftAutoSaved', { time: timeOf(draft.savedAt ?? Date.now(), lang) })}
+              </span>
+            )}
+          </span>
           <button className="btn" disabled={busy || draft.saving || !form.name.trim()} title={form.name.trim() ? undefined : t('draftNeedsName')} onClick={async () => (await draft.save()) && onClose()}>
             {t('draftSave')}
           </button>
@@ -196,6 +299,18 @@ export function NewProjectDialog({ onClose, onCreated, preset, program, onReques
         </>
       }
     >
+      {offer && (
+        <div className="np-restore" role="status">
+          <span>{t('backupFound', { time: timeOf(offer.at, lang), name: offer.name || t('newProject') })}</span>
+          <button type="button" className="btn btn-sm btn-primary" onClick={onRestore}>
+            {t('backupRestore')}
+          </button>
+          <button type="button" className="btn btn-sm" onClick={onDiscard}>
+            {t('backupDiscard')}
+          </button>
+        </div>
+      )}
+      {unsynced && <p className="np-restore">{t('backupRestored')}</p>}
       <ol className="stages" style={{ listStyle: 'none', padding: 0, margin: '0 0 22px', gridTemplateColumns: `repeat(${labels.length}, 1fr)` }}>
         {labels.map((l, i) => (
           <li key={l} className="stage" data-state={i < step ? 'past' : i === step ? 'current' : 'future'}>
@@ -241,27 +356,12 @@ export function NewProjectDialog({ onClose, onCreated, preset, program, onReques
           <Field label={t('name')} className="span-2">
             <input className="input" value={form.name} onChange={(e) => set('name', e.target.value)} maxLength={160} />
           </Field>
-          <Field label={t('nameAr')} className="span-2">
-            <input className="input" dir="rtl" value={form.nameAr} onChange={(e) => set('nameAr', e.target.value)} maxLength={160} />
-          </Field>
-          <Field label={t('department')}>
-            <select
-              className="select"
-              value={form.departmentId}
-              onChange={(e) => setForm((f) => ({ ...f, departmentId: Number(e.target.value), managerId: ownerFor(Number(e.target.value)) }))}
-            >
-              {allowed.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {deptName(d, lang)}
-                </option>
-              ))}
-            </select>
-          </Field>
-          <Field label={t('manager')} hint={planOnly ? t('ownerIsYou') : program ? t('prOwnerHint') : t('ownerPickHint')}>
-            <SearchSelect people className="select" value={form.managerId} disabled={planOnly} onChange={(e) => set('managerId', Number(e.target.value))}>
+          <Field label={t('manager')} className="np-manager" hint={planOnly ? t('ownerIsYou') : program ? t('prOwnerHint') : runs ? t('ownerPickHint') : undefined}>
+            <SearchSelect people className="select" value={form.managerId || ''} disabled={planOnly} onChange={(e) => chooseManager(Number(e.target.value))}>
+              {!form.managerId && <option value="">{t('np_chooseManager')}</option>}
               {meta.users
                 // From a program: someone who can run it (a project manager, a department head, the PMO), or the program manager.
-                .filter((u) => u.active && (!program || u.id === meta.me.id || meta.departments.some((d) => d.headUserId === u.id) || STARTERS.some((p) => meta.roles.find((r) => r.id === u.roleId)?.permissions.includes(p))))
+                .filter((u) => u.active && (!program || u.id === meta.me.id || meta.departments.some((d) => d.headUserId === u.id) || STARTERS.some((p) => userCan(u, p))))
                 .map((u) => (
                   <option key={u.id} value={u.id}>
                     {u.name}
@@ -269,9 +369,17 @@ export function NewProjectDialog({ onClose, onCreated, preset, program, onReques
                 ))}
             </SearchSelect>
           </Field>
-          <Field label={t('sponsor')}>
+          <Field label={t('sponsor')} className="np-sponsor" hint={t('np_sponsorHint')}>
             <SponsorSelect value={form.sponsor} onChange={(v) => set('sponsor', v)} />
           </Field>
+          <RunningDepartment managerId={form.managerId} value={form.departmentId} allowed={allowed} choose={headsSeveral} onChange={(id) => set('departmentId', id)} />
+          <div className="field span-2 np-departments">
+            <span>{t('np_beneficiaries')} *</span>
+            <DepartmentsPicker ids={form.departmentIds} all={form.allDepartments} onChange={(departmentIds, allDepartments) => setForm((f) => ({ ...f, departmentIds, allDepartments }))} />
+            <em className="hint">
+              {t('np_beneficiariesHint')} {t('np_beneficiariesSee')}
+            </em>
+          </div>
           <Field label={t('priority')}>
             <select className="select" value={form.priority} onChange={(e) => set('priority', e.target.value as Priority)}>
               {PRIORITIES.map((p) => (
@@ -290,8 +398,7 @@ export function NewProjectDialog({ onClose, onCreated, preset, program, onReques
               ))}
             </select>
           </Field>
-          <div />
-          <Field label={t('start')}>
+          <Field label={t('start')} className="np-start">
             <DateInput value={form.startDate} onChange={(e) => set('startDate', e.target.value)} />
           </Field>
           <Field label={t('finish')}>
@@ -306,56 +413,38 @@ export function NewProjectDialog({ onClose, onCreated, preset, program, onReques
       {step > 0 &&
         (() => {
           const phase = phaseOf(step);
-          const mine = milestones.map((m, i) => ({ m, i })).filter(({ m }) => m.phase === phase);
           return (
             <div className="form-grid">
               <p className="muted span-2" style={{ margin: 0, fontSize: 13 }}>
                 {t(`stageHint_${STAGE_KEY[phase]}` as never)}
               </p>
-              {STAGE_FIELDS[phase].map((f) => (
-                <Field key={f.key} label={`${lang === 'ar' ? f.ar : f.en} *`} hint={lang === 'ar' ? f.hintAr : f.hintEn} className={f.number ? undefined : 'span-2'}>
-                  {f.key === 'stakeholders' ? (
-                    <PeoplePicker label={lang === 'ar' ? f.ar : f.en} value={stage[f.key]} onChange={(v) => setStage({ ...stage, [f.key]: v })} />
-                  ) : f.number ? (
-                    <input className="input num" inputMode="decimal" value={stage[f.key]} onChange={(e) => setStage({ ...stage, [f.key]: e.target.value })} />
-                  ) : (
-                    <textarea className="textarea" dir="auto" value={stage[f.key]} onChange={(e) => setStage({ ...stage, [f.key]: e.target.value })} />
-                  )}
-                </Field>
-              ))}
-              <div className="span-2 field">
-                <span>
-                  {t('stageMilestones')}
-                </span>
-                {mine.map(({ m, i }) => (
-                  <div key={i} style={{ display: 'grid', gridTemplateColumns: '1fr 170px 34px', gap: 8 }}>
-                    <input
-                      className="input"
-                      aria-label={t('name')}
-                      value={m.name}
-                      onChange={(e) => setMilestones(milestones.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))}
-                    />
-                    <DateInput
-                      aria-label={t('dueDate')}
-                      value={m.date}
-                      min={form.startDate}
-                      max={form.endDate}
-                      onChange={(e) => setMilestones(milestones.map((x, j) => (j === i ? { ...x, date: e.target.value } : x)))}
-                    />
-                    <button className="btn btn-ghost btn-icon" aria-label={t('remove')} onClick={() => setMilestones(milestones.filter((_, j) => j !== i))}>
-                      <Trash size={16} />
-                    </button>
-                  </div>
-                ))}
-                <button
-                  className="btn btn-sm"
-                  style={{ justifySelf: 'start' }}
-                  onClick={() => setMilestones([...milestones, { name: '', date: mine[mine.length - 1]?.m.date ?? form.startDate, phase }])}
-                >
-                  <Plus size={14} aria-hidden />
-                  {t('addMilestoneRow')}
-                </button>
-              </div>
+              {STAGE_FIELDS[phase].map((f) => {
+                const label = `${lang === 'ar' ? f.ar : f.en} *`;
+                const hint = lang === 'ar' ? f.hintAr : f.hintEn;
+                // Not a <label>: it holds several controls of its own.
+                if (f.key === 'stakeholders')
+                  return (
+                    <div key={f.key} className="field span-2">
+                      <span>{label}</span>
+                      <em className="hint">{hint}</em>
+                      <StakeholderPicker team={stake.team} names={stake.names} managerId={form.managerId} onChange={(team, names) => setStake({ team, names })} />
+                    </div>
+                  );
+                return (
+                  <Field key={f.key} label={label} hint={hint} className={f.number ? undefined : 'span-2'}>
+                    {f.number ? (
+                      <input className="input num" inputMode="decimal" value={stage[f.key]} onChange={(e) => setStage({ ...stage, [f.key]: e.target.value })} />
+                    ) : (
+                      <textarea className="textarea" dir="auto" value={stage[f.key]} onChange={(e) => setStage({ ...stage, [f.key]: e.target.value })} />
+                    )}
+                  </Field>
+                );
+              })}
+              {phase === 'Planning' && (
+                <div className="span-2">
+                  <RiskRegister risks={risks} onChange={setRisks} />
+                </div>
+              )}
             </div>
           );
         })()}

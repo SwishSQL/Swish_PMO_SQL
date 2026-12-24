@@ -54,7 +54,7 @@ closureRouter.post(
     const projectId = idParam(req.params.id);
     if (!(await canViewProject(req, projectId))) throw new HttpError(404, 'Project not found.');
     if (!(await canGovernProject(req, projectId))) {
-      throw new HttpError(403, 'Only the project owner, the head of its department or the PMO can ask to close a project.');
+      throw new HttpError(403, 'Only the project manager, the head of its department or the PMO can ask to close a project.');
     }
     const { rows: pr } = await db.query('SELECT name, stage, health FROM projects WHERE id = $1', [projectId]);
     if (pr[0].health === 'done') throw new HttpError(409, 'This project is already closed.');

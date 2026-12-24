@@ -2,8 +2,8 @@ import { useApp } from '../lib/app';
 import { useT } from '../lib/i18n';
 import { SearchSelect } from './SearchSelect';
 
-// The project sponsor, picked from the people with an account: executives and owners first, then department heads,
-// then everyone else. A name already written that is not an account (an older project, the assistant's draft)
+// The project sponsor, picked from the people with an account: those with a company role first (the CEO, the board,
+// the general manager...), then department heads, then everyone else. A name already written that is not an account (an older project, the assistant's draft)
 // stays selectable until it is replaced.
 
 export function SponsorSelect({ value, onChange, disabled }: { value: string; onChange: (name: string) => void; disabled?: boolean }) {
@@ -11,7 +11,7 @@ export function SponsorSelect({ value, onChange, disabled }: { value: string; on
   const { t } = useT();
   const active = meta.users.filter((u) => u.active).sort((a, b) => a.name.localeCompare(b.name));
   const heads = new Set(meta.departments.map((d) => d.headUserId).filter(Boolean));
-  const execs = active.filter((u) => u.roleId === 'executive' || u.roleId === 'company_owner');
+  const execs = active.filter((u) => u.companyRoleId && u.companyRoleId !== 'dept_head');
   const headList = active.filter((u) => heads.has(u.id) && !execs.includes(u));
   const rest = active.filter((u) => !execs.includes(u) && !headList.includes(u));
   const known = active.some((u) => u.name === value);

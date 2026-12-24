@@ -1,20 +1,24 @@
 import { useEffect, useRef, useState } from 'react';
-import { PaperPlaneRight, Plus, Sparkle, Trash, Warning } from '@phosphor-icons/react';
-import type { DraftAnswer, ProjectDetail, ProjectDraft } from '../../shared/types';
+import { CloudCheck, CloudSlash, PaperPlaneRight, Sparkle, Warning } from '@phosphor-icons/react';
+import type { DraftAnswer, ProjectDetail, ProjectDraft, Stakeholder } from '../../shared/types';
 import { PRIORITIES } from '../../shared/types';
 import { api } from '../api';
-import { useApp } from '../lib/app';
+import { useApp, useToast } from '../lib/app';
 import { useT } from '../lib/i18n';
-import { deptName } from '../lib/format';
-import { useProjectDraft } from '../lib/projectDraft';
+import { draftsChanged, dropBackup, readBackup, useProjectDraft } from '../lib/projectDraft';
+import { runningDepartment } from '../lib/projectPeople';
 import { confirmLeave } from '../lib/unsaved';
+import { STAGE_KEY } from '../lib/projectPeople';
 import { Dialog, Field } from './ui';
 import { PROJECT_PHASES } from '../../shared/phases';
-import { STAGE_FIELDS, STAGE_FIELD_KEYS, milestoneDateProblems, missingForCreation } from '../../shared/stageRequirements';
+import { STAGE_FIELDS, STAGE_FIELD_KEYS, hasBeneficiaries, missingForCreation, riskEntries } from '../../shared/stageRequirements';
 import { DateInput } from './DateInput';
 import type { ProjectPreset } from './NewProject';
 import { SponsorSelect } from './SponsorSelect';
-import { PeoplePicker } from './PeoplePicker';
+import { DepartmentsPicker } from './DepartmentsPicker';
+import { StakeholderPicker, stakeholderNames, stakeholdersFrom } from './StakeholderPicker';
+import { RiskRegister } from './RiskRegister';
+import { RunningDepartment } from './RunningDepartment';
 import { SearchSelect } from './SearchSelect';
 
 interface Turn {
@@ -26,8 +30,9 @@ interface Turn {
 
 const EMPTY: ProjectDraft = {
   name: '',
-  nameAr: '',
   departmentId: 0,
+  departmentIds: [],
+  allDepartments: false,
   ownerId: 0,
   sponsor: '',
   priority: 'medium',
@@ -38,7 +43,7 @@ const EMPTY: ProjectDraft = {
   businessCase: '',
   budget: '',
   resources: '',
-  riskPlan: '',
+  risks: [],
   deliverables: '',
   successMetric: '',
   successTarget: '',
@@ -46,44 +51,62 @@ const EMPTY: ProjectDraft = {
   startDate: '',
   endDate: '',
   phases: [...PROJECT_PHASES],
-  milestones: [],
 };
 
 /**
  * Starting a project by chatting: the person says what it is, the assistant fills in a draft beside the chat
- * (name, department, owner, dates, milestones), and every field stays editable. Nothing exists until the person
+ * (name, project manager, beneficiaries, dates, risks), and every field stays editable. Nothing exists until the person
  * presses Create, which goes through the normal creation with the normal rules.
  */
 export function AiProjectDialog({ onClose, onCreated, preset }: { onClose: () => void; onCreated: (id: number) => void; preset?: ProjectPreset }) {
   const { meta, quarterId, canCreateIn, can } = useApp();
   const { t, lang } = useT();
+  const toast = useToast();
   // A project manager starts a plan project in any department, and runs it.
   const planOnly = !meta.departments.some((d) => canCreateIn(d.id)) && can('projects.start_plan');
   const allowed = planOnly ? meta.departments : meta.departments.filter((d) => canCreateIn(d.id));
+  const runs = can('projects.edit_all') || can('projects.edit_own');
+  const allowedIds = allowed.map((d) => d.id);
+  const headsSeveral = !planOnly && !can('projects.edit_all') && !can('projects.assign') && allowed.length > 1;
+  const deptFor = (managerId: number) =>
+    managerId ? runningDepartment(meta.users.find((u) => u.id === managerId)?.departmentId, meta.me.departmentId, allowedIds) : 0;
+  const nameOf = (userId: number) => meta.users.find((u) => u.id === userId)?.name;
   const [turns, setTurns] = useState<Turn[]>([]);
-  const [draft, setDraft] = useState<ProjectDraft>(() =>
-    preset
+  // Whoever creates a project is its project manager unless they name someone else (a plan project keeps the one
+  // it was given to). Someone who may start a project but run none names one.
+  const [draft, setDraft] = useState<ProjectDraft>(() => {
+    const ownerId = planOnly ? meta.me.id : (preset?.managerUserId ?? (runs ? meta.me.id : 0));
+    const mine = { ...EMPTY, ownerId, departmentId: deptFor(ownerId) };
+    return preset
       ? {
-          ...EMPTY,
+          ...mine,
           name: preset.name,
           objective: preset.objective ?? '',
           successMetric: preset.successMetric ?? '',
           successTarget: preset.successTarget ?? '',
           acceptanceCriteria: preset.acceptanceCriteria ?? '',
         }
-      : EMPTY,
-  );
+      : mine;
+  });
+  // Key stakeholders: people picked with what each is, and names with no account.
+  const [stake, setStake] = useState<{ team: Stakeholder[]; names: string[] }>({ team: [], names: [] });
+  const stakeholders = stakeholderNames(stake.team, stake.names, nameOf);
+  // An earlier copy kept on this device is the form's to offer back: this is not to write over it.
+  const [heldCopy] = useState(() => !!readBackup(meta.me.id));
   const [assumptions, setAssumptions] = useState<string[]>([]);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // Saved for later, it opens in the form: the project as drafted, without the chat.
+  // Saved on its own as it takes shape; it opens again in the form: the project as drafted, without the chat.
   const later = useProjectDraft(
     {
       name: draft.name,
-      nameAr: draft.nameAr,
       departmentId: draft.departmentId || null,
+      departmentIds: draft.departmentIds,
+      allDepartments: draft.allDepartments,
+      team: stake.team,
+      risks: draft.risks,
       managerId: draft.ownerId || null,
       sponsor: draft.sponsor,
       priority: draft.priority,
@@ -91,14 +114,14 @@ export function AiProjectDialog({ onClose, onCreated, preset }: { onClose: () =>
       description: '',
       startDate: draft.startDate,
       endDate: draft.endDate,
-      stage: Object.fromEntries(STAGE_FIELD_KEYS.map((k) => [k, draft[k]])),
-      milestones: draft.milestones.map((m) => ({ name: m.name, date: m.date, phase: m.phase ?? '' })),
+      stage: { ...Object.fromEntries(STAGE_FIELD_KEYS.map((k) => [k, draft[k]])), stakeholders },
       initiativeId: preset?.initiativeId ?? null,
       programId: null,
       step: 0,
     },
     null,
     setError,
+    { hold: heldCopy },
   );
   const logRef = useRef<HTMLDivElement>(null);
   // Seconds waited on the current answer, shown in the chat so the wait is never a silent spinner.
@@ -130,8 +153,11 @@ export function AiProjectDialog({ onClose, onCreated, preset }: { onClose: () =>
         role: m.role,
         content: m.questions?.length ? [m.content, ...m.questions.map((q) => `- ${q}`)].join('\n') : m.content,
       }));
-      const a = await api.post<DraftAnswer>('/api/ai/project-draft', { messages, draft: turns.length || draft.name ? draft : null });
-      setDraft(a.draft);
+      const a = await api.post<DraftAnswer>('/api/ai/project-draft', { messages, draft: { ...draft, stakeholders } });
+      // What was filled in for them stays unless the assistant was told otherwise; the department follows the manager.
+      const ownerId = planOnly ? meta.me.id : a.draft.ownerId || draft.ownerId;
+      setDraft({ ...a.draft, ownerId, departmentId: ownerId === draft.ownerId && draft.departmentId ? draft.departmentId : deptFor(ownerId) });
+      setStake((had) => stakeholdersFrom(a.draft.stakeholders, meta.users, had.team));
       setAssumptions(a.assumptions);
       if (a.reply || a.questions.length) setTurns((tt) => [...tt, { role: 'assistant', content: a.reply || t('aiNeedMore'), questions: a.questions }]);
     } catch (e) {
@@ -151,36 +177,45 @@ export function AiProjectDialog({ onClose, onCreated, preset }: { onClose: () =>
   }, []);
 
   const datesOk = Boolean(draft.startDate && draft.endDate && draft.endDate >= draft.startDate);
-  const milestonesOk = draft.milestones.every((m) => !m.name.trim() || m.date);
-  const ready = Boolean(draft.name.trim() && draft.departmentId && datesOk && milestonesOk);
   // What a complete project still lacks, by the same rules as the server, so nothing is missed even if the
   // assistant forgets to ask; Create opens only when nothing is.
-  const named = { ...draft, milestones: draft.milestones.filter((m) => m.name.trim()) };
-  const stageMissing = [...missingForCreation(named, lang === 'ar' ? 'ar' : 'en'), ...milestoneDateProblems(named, lang === 'ar' ? 'ar' : 'en')];
+  const stageMissing = missingForCreation({ ...draft, stakeholders }, lang === 'ar' ? 'ar' : 'en');
   const stillNeeded = [
     !draft.name.trim() && t('name'),
-    !draft.departmentId && t('department'),
-    !planOnly && !draft.ownerId && t('manager'),
+    !draft.ownerId && t('manager'),
+    draft.ownerId > 0 && !draft.departmentId && t('np_runDept'),
+    !hasBeneficiaries(draft) && t('np_beneficiaries'),
     !datesOk && `${t('start')} / ${t('finish')}`,
     !draft.sponsor.trim() && t('sponsor'),
-    ...stageMissing.map((m) => `${m.phase}: ${m.items.join(', ')}`),
+    ...stageMissing.map((m) => `${t(`stage_${STAGE_KEY[m.phase]}` as never)}: ${m.items.join(', ')}`),
   ].filter(Boolean) as string[];
+
+  const close = () => {
+    if (later.kept()) toast(t('draftKept'));
+    onClose();
+  };
 
   const create = async () => {
     setCreating(true);
     setError(null);
     try {
+      const draftId = await later.stop();
       const detail = await api.post<ProjectDetail>('/api/projects', {
         ...draft,
-        // The draft calls the owner ownerId; the normal creation calls it managerId. Empty means the default.
-        managerId: draft.ownerId || undefined,
+        stakeholders,
+        team: stake.team,
+        risks: riskEntries(draft.risks),
+        // The draft calls the project manager ownerId; the normal creation calls it managerId.
+        managerId: draft.ownerId,
         quarterId: quarterId ?? null,
-        milestones: draft.milestones.filter((m) => m.name.trim() && m.date),
         ...(preset ? { initiativeId: preset.initiativeId } : {}),
-        ...(later.id ? { draftId: later.id } : {}),
+        ...(draftId ? { draftId } : {}),
       });
+      if (!heldCopy) dropBackup(meta.me.id);
+      if (draftId) draftsChanged();
       onCreated(detail.project.id);
     } catch (e) {
+      later.goOn();
       setError((e as Error).message);
       setCreating(false);
     }
@@ -196,23 +231,31 @@ export function AiProjectDialog({ onClose, onCreated, preset }: { onClose: () =>
           <Sparkle size={20} weight="fill" aria-hidden /> {t('aiTitle')}
         </span>
       }
-      onClose={onClose}
-      unsaved={{ dirty: later.dirty && !creating, label: draft.name.trim() || t('aiTitle'), save: later.save }}
+      onClose={close}
+      unsaved={{ dirty: (later.dirty || !!text.trim()) && !creating, label: draft.name.trim() || t('aiTitle'), save: later.save, discard: later.discard }}
       width={1080}
       footer={
         <>
-          {error && (
-            <span className="field-error" role="alert" style={{ marginInlineEnd: 'auto', alignSelf: 'center' }}>
-              {error}
-            </span>
-          )}
-          <button className="btn" onClick={async () => (await confirmLeave()) && onClose()}>
+          <span className="np-foot-note">
+            {error && (
+              <span className="field-error" role="alert">
+                {error}
+              </span>
+            )}
+            {(later.status === 'saved' || later.status === 'local') && (
+              <span className="draft-state" data-state={later.status} role="status">
+                {later.status === 'local' ? <CloudSlash size={14} aria-hidden /> : <CloudCheck size={14} aria-hidden />}
+                {later.status === 'local' ? t('draftLocalOnly') : t('draftAutoSaved', { time: new Date(later.savedAt ?? Date.now()).toLocaleTimeString(lang === 'ar' ? 'ar-KW-u-nu-latn' : 'en-GB', { hour: '2-digit', minute: '2-digit' }) })}
+              </span>
+            )}
+          </span>
+          <button className="btn" onClick={async () => (await confirmLeave()) && close()}>
             {t('cancel')}
           </button>
           <button className="btn" disabled={busy || creating || later.saving || !draft.name.trim()} title={draft.name.trim() ? undefined : t('draftNeedsName')} onClick={async () => (await later.save()) && onClose()}>
             {t('draftSave')}
           </button>
-          <button className="btn btn-primary" disabled={!ready || stillNeeded.length > 0 || creating || busy} onClick={create}>
+          <button className="btn btn-primary" disabled={stillNeeded.length > 0 || creating || busy || later.saving} onClick={create}>
             {t('aiCreateProject')}
           </button>
         </>
@@ -310,19 +353,15 @@ export function AiProjectDialog({ onClose, onCreated, preset }: { onClose: () =>
             <Field label={t('name')} className="span-2">
               <input className="input" value={draft.name} onChange={(e) => set('name', e.target.value)} maxLength={160} dir="auto" />
             </Field>
-            <Field label={t('department')} warn={started && !draft.departmentId ? t('aiPickDepartment') : null}>
-              <select className="select" value={draft.departmentId || ''} onChange={(e) => set('departmentId', Number(e.target.value))}>
-                <option value="">-</option>
-                {allowed.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {deptName(d, lang)}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Field label={t('manager')} hint={planOnly ? t('ownerIsYou') : t('aiOwnerHint')}>
-              <SearchSelect people className="select" value={planOnly ? meta.me.id : draft.ownerId || ''} disabled={planOnly} onChange={(e) => set('ownerId', Number(e.target.value))}>
-                <option value="">{t('aiOwnerDefault')}</option>
+            <Field label={t('manager')} hint={planOnly ? t('ownerIsYou') : runs ? t('aiOwnerHint') : undefined}>
+              <SearchSelect
+                people
+                className="select"
+                value={draft.ownerId || ''}
+                disabled={planOnly}
+                onChange={(e) => setDraft((d) => ({ ...d, ownerId: Number(e.target.value), departmentId: deptFor(Number(e.target.value)) }))}
+              >
+                {!draft.ownerId && <option value="">{t('np_chooseManager')}</option>}
                 {meta.users
                   .filter((u) => u.active)
                   .map((u) => (
@@ -332,6 +371,17 @@ export function AiProjectDialog({ onClose, onCreated, preset }: { onClose: () =>
                   ))}
               </SearchSelect>
             </Field>
+            <Field label={t('sponsor')} hint={t('np_sponsorHint')}>
+              <SponsorSelect value={draft.sponsor} onChange={(v) => set('sponsor', v)} />
+            </Field>
+            <RunningDepartment managerId={draft.ownerId} value={draft.departmentId} allowed={allowed} choose={headsSeveral} onChange={(id) => set('departmentId', id)} />
+            <div className="field span-2">
+              <span>{t('np_beneficiaries')} *</span>
+              <DepartmentsPicker ids={draft.departmentIds} all={draft.allDepartments} onChange={(departmentIds, allDepartments) => setDraft((d) => ({ ...d, departmentIds, allDepartments }))} />
+              <em className="hint">
+                {t('np_beneficiariesHint')} {t('np_beneficiariesSee')}
+              </em>
+            </div>
             <Field label={t('start')}>
               <DateInput className="input" value={draft.startDate} onChange={(e) => set('startDate', e.target.value)} />
             </Field>
@@ -347,9 +397,6 @@ export function AiProjectDialog({ onClose, onCreated, preset }: { onClose: () =>
                 ))}
               </select>
             </Field>
-            <Field label={t('sponsor')}>
-              <SponsorSelect value={draft.sponsor} onChange={(v) => set('sponsor', v)} />
-            </Field>
             <Field label={t('objective')} className="span-2">
               <textarea className="input" rows={2} value={draft.objective} onChange={(e) => set('objective', e.target.value)} dir="auto" />
             </Field>
@@ -358,68 +405,30 @@ export function AiProjectDialog({ onClose, onCreated, preset }: { onClose: () =>
           <div className="form-grid" style={{ marginTop: 14 }}>
             {PROJECT_PHASES.map((phase) => (
               <div key={phase} className="span-2" style={{ display: 'grid', gap: 10 }}>
-                <strong style={{ fontSize: 13 }}>{phase}</strong>
-                {STAGE_FIELDS[phase].map((f) => (
-                  <Field key={f.key} label={`${lang === 'ar' ? f.ar : f.en} *`}>
-                    {f.key === 'stakeholders' ? (
-                      <PeoplePicker label={lang === 'ar' ? f.ar : f.en} value={draft[f.key]} onChange={(v) => set(f.key, v)} />
-                    ) : f.number ? (
-                      <input className="input num" inputMode="decimal" value={draft[f.key]} onChange={(e) => set(f.key, e.target.value)} />
-                    ) : (
-                      <textarea className="input" rows={2} dir="auto" value={draft[f.key]} onChange={(e) => set(f.key, e.target.value)} />
-                    )}
-                  </Field>
-                ))}
+                <strong style={{ fontSize: 13 }}>{t(`stage_${STAGE_KEY[phase]}` as never)}</strong>
+                {STAGE_FIELDS[phase].map((f) => {
+                  const label = `${lang === 'ar' ? f.ar : f.en} *`;
+                  // Not a <label>: it holds several controls of its own.
+                  if (f.key === 'stakeholders')
+                    return (
+                      <div key={f.key} className="field">
+                        <span>{label}</span>
+                        <StakeholderPicker team={stake.team} names={stake.names} managerId={draft.ownerId} onChange={(team, names) => setStake({ team, names })} />
+                      </div>
+                    );
+                  return (
+                    <Field key={f.key} label={label}>
+                      {f.number ? (
+                        <input className="input num" inputMode="decimal" value={draft[f.key]} onChange={(e) => set(f.key, e.target.value)} />
+                      ) : (
+                        <textarea className="input" rows={2} dir="auto" value={draft[f.key]} onChange={(e) => set(f.key, e.target.value)} />
+                      )}
+                    </Field>
+                  );
+                })}
+                {phase === 'Planning' && <RiskRegister risks={draft.risks} onChange={(risks) => set('risks', risks)} />}
               </div>
             ))}
-          </div>
-
-          <div className="ai-ms-head">
-            <strong>{t('milestonesPage')}</strong>
-            <span className="muted num">{draft.milestones.length}</span>
-          </div>
-          <div className="ai-ms">
-            {draft.milestones.length === 0 && <div className="muted">{t('aiNoMilestones')}</div>}
-            {draft.milestones.map((m, i) => (
-              <div key={i} className="ai-ms-row">
-                <input
-                  className="input"
-                  value={m.name}
-                  aria-label={t('taskName')}
-                  dir="auto"
-                  maxLength={160}
-                  onChange={(e) => set('milestones', draft.milestones.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))}
-                />
-                <DateInput
-                  className="input"
-                  value={m.date}
-                  aria-label={t('dueDate')}
-                  min={draft.startDate || undefined}
-                  max={draft.endDate || undefined}
-                  onChange={(e) => set('milestones', draft.milestones.map((x, j) => (j === i ? { ...x, date: e.target.value } : x)))}
-                />
-                <select
-                  className="select"
-                  aria-label={t('phase')}
-                  value={m.phase ?? ''}
-                  onChange={(e) => set('milestones', draft.milestones.map((x, j) => (j === i ? { ...x, phase: e.target.value } : x)))}
-                >
-                  <option value="">{t('phaseChoose')}</option>
-                  {PROJECT_PHASES.map((p) => (
-                    <option key={p} value={p}>
-                      {p}
-                    </option>
-                  ))}
-                </select>
-                <button className="btn btn-ghost btn-icon btn-sm" aria-label={t('remove')} onClick={() => set('milestones', draft.milestones.filter((_, j) => j !== i))}>
-                  <Trash size={15} />
-                </button>
-              </div>
-            ))}
-            <button className="btn btn-ghost btn-sm" onClick={() => set('milestones', [...draft.milestones, { name: '', date: draft.endDate || draft.startDate }])}>
-              <Plus size={14} weight="bold" aria-hidden /> {t('aiAddMilestone')}
-            </button>
-            {!milestonesOk && <div className="field-error">{t('aiMilestoneNeedsDate')}</div>}
           </div>
         </section>
       </div>

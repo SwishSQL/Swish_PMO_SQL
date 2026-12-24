@@ -1,4 +1,5 @@
 import { db } from './db';
+import { hasPermSql } from './visibility';
 import { aiEnabled, askModel, STR, text } from './ai';
 import { appBase, mailEnabled, sendMail } from './mail';
 import { CLOSED_FOR_DEADLINE } from './escalation';
@@ -152,7 +153,7 @@ export async function planEscalations(today = todayIso(), test = false): Promise
   const pmoList = (process.env.PMO_BRIEFING_TO ?? '').split(/[,;\s]+/).map((s) => s.trim().toLowerCase()).filter(Boolean);
   const { rows: pmoRows } = pmoList.length
     ? await db.query('SELECT id FROM users WHERE active = 1 AND LOWER(email) IN (SELECT value FROM OPENJSON($1))', [pmoList])
-    : await db.query(`SELECT u.id FROM users u JOIN roles r ON r.id = u.role_id WHERE u.active = 1 AND r.permissions LIKE N'%projects.edit_all%'`);
+    : await db.query(`SELECT u.id FROM users u WHERE u.active = 1 AND ${hasPermSql('u', 'projects.edit_all')}`);
   const asPerson = (id: number | null | undefined): Person | null => {
     const u = id ? byId.get(id) : null;
     return u && u.email_notifications && u.email ? { key: `u${u.id}`, userId: u.id, name: u.name, email: u.email } : null;

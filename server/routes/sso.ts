@@ -22,7 +22,7 @@
 import type { Request, Response } from 'express';
 import { Router } from 'express';
 import { db } from '../db';
-import { SESSION_COOKIE, createSession } from '../auth';
+import { SESSION_COOKIE, createSession, logSession, sessionCookie, sessionRef } from '../auth';
 import { MIN_SECRET_LENGTH, landingPath, mappingRefused, normalizeEmail, ownHosts, sharedSecret, sourceCode, verifyHandoffToken } from '../sso';
 import type { AccountRow } from '../sso';
 
@@ -43,7 +43,8 @@ function strike(key: string): void {
 }
 
 const APP_NAME = 'SWiSH PMO';
-const ACCOUNT_COLUMNS = 'id, email, active, role_id, is_system_admin';
+// role_id reads 'admin' for anyone who holds the PMO admin role among their system roles: isAdminAccount goes by it.
+const ACCOUNT_COLUMNS = `id, email, active, CASE WHEN EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = users.id AND ur.role_id = 'admin') THEN 'admin' ELSE role_id END AS role_id, is_system_admin`;
 
 function plain(res: Response, status: number, message: string): void {
   res.status(status).set('Cache-Control', 'no-store, private').set('Referrer-Policy', 'no-referrer').type('text/plain; charset=utf-8').send(message);
@@ -145,7 +146,8 @@ async function handoff(req: Request, res: Response): Promise<void> {
   // The same three statements as a password sign-in (routes/auth.ts, POST /login).
   await db.query('UPDATE users SET last_login_at = SYSDATETIMEOFFSET() WHERE id = $1', [account.id]);
   const { token: session, expires } = await createSession(account.id);
-  res.cookie(SESSION_COOKIE, session, { httpOnly: true, sameSite: 'lax', secure: req.secure, expires });
+  res.cookie(SESSION_COOKIE, session, sessionCookie(req, expires));
+  logSession(`started ref=${sessionRef(session)} user=${account.id} by=sso`);
   res.set('Cache-Control', 'no-store, private').set('Referrer-Policy', 'no-referrer');
   res.redirect(302, landingPath(claims.returnUrl, ownHosts({ appUrl: process.env.APP_URL, forwardedHost: req.get('x-forwarded-host') })));
 }

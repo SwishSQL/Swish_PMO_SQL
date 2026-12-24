@@ -191,7 +191,7 @@ changesRouter.patch(
     const id = idParam(req.params.id);
     const cr = await loadChange(db, id);
     if (!cr) throw new HttpError(404, 'Change request not found.');
-    if (!(await canGovernProject(req, cr.projectId))) throw new HttpError(403, 'Only the project owner, the head of its department or the PMO keeps the change log.');
+    if (!(await canGovernProject(req, cr.projectId))) throw new HttpError(403, 'Only the project manager, the head of its department or the PMO keeps the change log.');
     const b = req.body ?? {};
     const sets: string[] = [];
     const vals: unknown[] = [id];

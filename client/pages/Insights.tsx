@@ -65,6 +65,7 @@ export function Insights() {
           </div>
         </section>
       )}
+      <p className="how" style={{ margin: '0 0 8px' }}>{t('how_insights')}</p>
       <section className="panel">
         <div className="perm-matrix-wrap">
           <table className="table">
