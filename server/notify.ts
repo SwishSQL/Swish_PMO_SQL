@@ -31,6 +31,9 @@ export type NotificationKind =
   | 'change.decided'
   | 'closure.requested'
   | 'closure.decided'
+  | 'closure.signoff'
+  | 'closure.signed'
+  | 'project.closed'
   | 'reminder.daily'
   | 'reminder.weekly'
   | 'owner.requested'
@@ -86,7 +89,7 @@ export async function notify(q: Queryable, userIds: (number | null | undefined)[
 }
 
 /** What is also sent by email: work given to someone, and what waits for their decision. */
-const EMAILED = new Set<NotificationKind>(['task.assigned', 'project.owner', 'project.assigned', 'deadline.pending', 'closure.requested', 'change.pending', 'plan.start', 'request.reminder', 'request.escalated']);
+const EMAILED = new Set<NotificationKind>(['task.assigned', 'project.owner', 'project.assigned', 'deadline.pending', 'closure.requested', 'closure.signoff', 'change.pending', 'plan.start', 'request.reminder', 'request.escalated']);
 
 /**
  * Email the same news to the people who have not switched it off. It never holds up or fails the request that
@@ -107,11 +110,11 @@ async function emailNote(ids: number[], note: Note): Promise<void> {
       const common = { who: p.name as string, by: String(d.by ?? ''), code: String(pr[0]?.code ?? ''), url };
       const mail = note.kind === 'request.reminder' || note.kind === 'request.escalated'
         ? requestEmail({ ...common, kind: note.kind, what: String(d.what ?? ''), name: String(d.name ?? ''), project: String(d.project ?? ''), days: Number(d.days ?? 0), step: String(d.step ?? ''), to: String(d.to ?? ''), waitingFor: String(d.waitingFor ?? '') }) :
-        note.kind === 'deadline.pending' || note.kind === 'closure.requested' || note.kind === 'change.pending'
+        note.kind === 'deadline.pending' || note.kind === 'closure.requested' || note.kind === 'closure.signoff' || note.kind === 'change.pending'
           ? eventEmail(note.kind, {
               ...common,
               // A closure note carries the project's name in "name"; a deadline note carries the task's.
-              project: String(note.kind === 'closure.requested' ? (d.name ?? pr[0]?.name ?? '') : (d.project ?? pr[0]?.name ?? '')),
+              project: String(note.kind === 'closure.requested' || note.kind === 'closure.signoff' ? (d.name ?? pr[0]?.name ?? '') : (d.project ?? pr[0]?.name ?? '')),
               name: String(d.name ?? ''),
               from: String(d.from ?? ''),
               to: String(d.to ?? ''),

@@ -74,15 +74,26 @@ export function timeAway(iso: string, today: string, lang: Lang): string {
 const TEAM_ROLE_AR: Record<string, string> = {
   'Project manager': 'مدير المشروع',
   'Team member': 'عضو فريق',
-  'Task assignee': 'مكلَّف بمهمة',
-  FYI: 'للاطلاع (FYI)',
+  Stakeholder: 'صاحب مصلحة',
+  Reviewer: 'مراجع',
+  'Task owner': 'مسؤول مهمة',
+  'Task assignee': 'مسؤول مهمة',
+  FYI: 'صاحب مصلحة (للاطلاع)',
   'Team lead': 'قائد فريق',
   'Subject matter expert': 'خبير متخصص',
   'Stakeholder / Reviewer': 'صاحب مصلحة / مراجع',
   'PMO coordinator': 'منسق الـPMO',
 };
+/** As the roles are named on the screen. The two older names read as what they became. */
+const TEAM_ROLE_EN: Record<string, string> = {
+  'Team member': 'Team Member',
+  'Subject matter expert': 'Subject Matter Expert',
+  'Task owner': 'Task Owner',
+  'Task assignee': 'Task Owner',
+  FYI: 'Stakeholder (for information)',
+};
 /** A person's role on one project, in the reader's language. 'Member' is how the task assignee was written before. */
 export function teamRoleLabel(role: string, lang: Lang): string {
   const r = role === 'Member' ? 'Task assignee' : role;
-  return lang === 'ar' ? (TEAM_ROLE_AR[r] ?? r) : r;
+  return lang === 'ar' ? (TEAM_ROLE_AR[r] ?? r) : (TEAM_ROLE_EN[r] ?? r);
 }

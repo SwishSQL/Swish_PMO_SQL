@@ -665,6 +665,15 @@ impact, completion / launch date, notes, plus the approvals). The owner, head or
 
 ## Closing documents
 
+**Who signs the closure off.** The people who must sign the closure of a project off are chosen from its **key
+stakeholders only** (the accounts the project names as key stakeholders): one person or several. The form of a new
+project asks for them on the Closure slide; afterwards the PMO changes them on the project page (Closure sign-off).
+Whoever signs off stays a key stakeholder until someone else is named. Nobody named, no closing. A
+request to close reaches each of them (in the app and by email) as well as the PMO; each signs it off or sends it
+back with the reason (`POST /api/closure-requests/:id/signoff`), and the PMO approves only once all of them have
+signed. Someone named sees the project. The names are kept with the project's extras and the decisions in the
+activity log (see *Work plan, secret projects and the two targets* below): no table was added for them.
+
 A request to close a project must carry two documents: the **Project Closure Report** and the signed **Project Sign-Off
 Checklist** (PDF or Word, up to 8 MB each, kept in the database). Their templates download from the closure dialog
 (`GET /api/templates/closure-report`, `/api/templates/sign-off-checklist`; the files are in `server/templates`). The Delivery
@@ -720,3 +729,41 @@ would change (nothing is written), and applies it in one transaction:
 **Dates.** Opened in Arabic Excel, the tracker's month names become "?" ("29-?????-26"). The file's "Days to Deadline" survives: a deadline is the day
 the file was calculated (found from the rows that still have a real date) plus those days. A deadline with neither is the next day with that number
 (flagged in the preview). Only new projects and empty projects need dates.
+
+## Work plan, secret projects and the two targets
+
+**Work plan.** A new project states its work plan under Execution: tasks (name, duration in working days, start and
+end dates, who does it) and milestones. At least one task is required. A milestone named *Start* is added by itself
+on the project start date. The end date of a task follows its start and duration on the company calendar (Friday and
+Saturday off, official holidays too). On creation a task goes into the phase its start date falls in, and whoever it
+is given to joins the team as a task assignee. So a task now sits inside a milestone or straight inside a phase.
+
+**Secret projects.** A project marked secret (when it is created, or later in Details by whoever governs it) needs
+no task: its *Start* and *End* milestones are enough. Whoever runs it, works on it or signs its closure off, the PMO
+and those who see every project read all of it. Anyone else who can open it (the departments it is for, FYI) gets
+its outline only: who runs it, its dates, its phases and its milestones. Tasks, risks, updates, documents, money and
+the log stay out, on the page and in every list, export and answer.
+
+**KPI targets.** Two levels. The *company target* is the minimum the project is measured against
+(`projects.success_target`); once the project exists only the PMO changes it. The *project manager target* is their
+own, higher one: optional, reaching it is an extra, missing it is not a failure once the company target is met.
+Under them comes *Minimum KPIs for project success* (`projects.success_metric`).
+
+**The project team.** Every key stakeholder with an account is on the project team: picked in the form with their
+roles, or added by the server when named in Details later (as a stakeholder), and there for as long as the project
+names them. Others are added in the Team tab. Everyone is given one role or several: *Team Member*, *Subject Matter
+Expert*, *Stakeholder* (for information), *Reviewer*, *Task Owner*. Everyone added sees the project in their own
+account, with their roles in the Team tab, and hears when it is closed. What the roles let a person do is what
+`project_members.role` holds, in the three values it always had: `Team member` (a team member, an expert or a
+reviewer: works on the project), `Member` (only a task owner: works on the tasks given to them) and `FYI` (only
+a stakeholder: reads, changes nothing). The roles themselves are kept with the project's extras, only for those
+whose roles say more than that column.
+
+**Where this is kept.** Nothing was added to the database's structure. The secret mark, the project manager target
+and the people who sign the closure off are one row of `app_settings` per project (key `project:<id>`, the value
+as JSON), written by `server/projectExtras.ts` and removed with the project. Each sign-off is a row of `activity`
+(action `closure.signoff`). Tasks and milestones are rows of `tasks`, and a draft keeps its plan in its own JSON.
+
+**Not there yet: the HR system.** Targets are text, and people are picked from the accounts and the staff directory
+the system already has. Tying each KPI to the departments and people of an HR system needs that system's data (an
+export or an API) and somewhere to keep the link: a change to the database, to be agreed first.

@@ -1,15 +1,23 @@
 import { X } from '@phosphor-icons/react';
 import type { Stakeholder } from '../../shared/types';
+import { PROJECT_ROLES, stakeholderRoles } from '../../shared/types';
+import { RoleChips } from './RoleChips';
 import { useApp } from '../lib/app';
 import { useT } from '../lib/i18n';
 import { teamRoleLabel } from '../lib/format';
 import { Avatar, NameAvatar } from './ui';
 import { SearchSelect } from './SearchSelect';
 
-// The key stakeholders of a new project: each takes part and is given tasks, or is kept informed (FYI).
+// The key stakeholders of a new project. Each is given a role, or several, and joins the project team with them.
 // names: people written by name with no account (an older draft, the assistant), kept as they were written.
 
-const ROLES: Stakeholder['role'][] = ['Task assignee', 'FYI'];
+/** A key stakeholder picked with no role said yet is one: kept informed. */
+const START_ROLES = ['Stakeholder'];
+/** A picked person as the form holds them, also one saved before a person could hold several roles. */
+export const asStakeholder = (m: { userId: number; roles?: unknown; role?: unknown }): Stakeholder => {
+  const roles = stakeholderRoles(m);
+  return { userId: m.userId, roles: roles.length ? roles : START_ROLES };
+};
 
 export function StakeholderPicker({ team, names, onChange, managerId }: { team: Stakeholder[]; names: string[]; onChange: (team: Stakeholder[], names: string[]) => void; managerId?: number }) {
   const { meta, user } = useApp();
@@ -27,16 +35,10 @@ export function StakeholderPicker({ team, names, onChange, managerId }: { team: 
               <li key={m.userId}>
                 <Avatar user={u} size="sm" />
                 <span className="stake-name">{u.name}</span>
-                <div className="segmented" role="group" aria-label={`${t('np_takesPart')}: ${u.name}`}>
-                  {ROLES.map((r) => (
-                    <button type="button" key={r} aria-pressed={m.role === r} onClick={() => onChange(team.map((x) => (x.userId === m.userId ? { ...x, role: r } : x)), names)}>
-                      {teamRoleLabel(r, lang)}
-                    </button>
-                  ))}
-                </div>
                 <button type="button" className="btn btn-ghost btn-icon btn-sm" aria-label={`${t('remove')} ${u.name}`} onClick={() => onChange(team.filter((x) => x.userId !== m.userId), names)}>
                   <X size={14} />
                 </button>
+                <RoleChips keepOne label={`${t('np_takesPart')}: ${u.name}`} value={m.roles} onChange={(roles) => onChange(team.map((x) => (x.userId === m.userId ? { ...x, roles } : x)), names)} />
               </li>
             );
           })}
@@ -57,7 +59,7 @@ export function StakeholderPicker({ team, names, onChange, managerId }: { team: 
         className="select stake-add"
         aria-label={t('np_addStakeholder')}
         value=""
-        onChange={(e) => e.target.value && onChange([...team, { userId: Number(e.target.value), role: 'Task assignee' }], names)}
+        onChange={(e) => e.target.value && onChange([...team, { userId: Number(e.target.value), roles: START_ROLES }], names)}
       >
         <option value="">{t('np_addStakeholder')}</option>
         {free.map((u) => (
@@ -66,13 +68,13 @@ export function StakeholderPicker({ team, names, onChange, managerId }: { team: 
           </option>
         ))}
       </SearchSelect>
+      <p className="stake-note">{t('np_stakeTeam')}</p>
       <ul className="stake-key">
-        <li>
-          <strong>{teamRoleLabel('Task assignee', lang)}</strong> {t('np_taskAssigneeHint')}
-        </li>
-        <li>
-          <strong>{teamRoleLabel('FYI', lang)}</strong> {t('np_fyiHint')}
-        </li>
+        {PROJECT_ROLES.map((r) => (
+          <li key={r}>
+            <strong>{teamRoleLabel(r, lang)}</strong> {t(`role_help_${r}` as never)}
+          </li>
+        ))}
       </ul>
     </div>
   );
@@ -91,7 +93,7 @@ export function stakeholdersFrom(written: string, users: { id: number; name: str
     // Two accounts can share a name: the one already picked is the one meant.
     const u = users.find((x) => is(x) && had.some((m) => m.userId === x.id)) ?? users.find((x) => x.active && is(x));
     if (!u) names.push(n);
-    else if (!team.some((m) => m.userId === u.id)) team.push(had.find((m) => m.userId === u.id) ?? { userId: u.id, role: 'Task assignee' });
+    else if (!team.some((m) => m.userId === u.id)) team.push(asStakeholder(had.find((m) => m.userId === u.id) ?? { userId: u.id }));
   }
   return { team, names };
 }

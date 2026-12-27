@@ -1,7 +1,8 @@
 import type { Queryable } from './db';
 import { HttpError } from './auth';
 import { db } from './db';
-import { projectVisibleSql, teamRoleOf } from './visibility';
+import { projectVisibleSql, secretOutsiderSql, teamRoleOf } from './visibility';
+import { keyStakeholderIds, memberRoles, readExtras, secretSql } from './projectExtras';
 import {
   mapActivity,
   mapClosure,
@@ -12,7 +13,7 @@ import {
   mapTask,
   mapUpdate,
 } from './mappers';
-import type { ProjectDetail, ProjectSummary, Task } from '../shared/types';
+import type { ClosureSignoff, ProjectDetail, ProjectSummary, Task } from '../shared/types';
 import { projectProgress, rollUp, criticalPath } from '../shared/schedule';
 import { deriveHealth, deriveStage } from '../shared/autoStatus';
 import { todayIso } from '../shared/dates';
@@ -34,7 +35,7 @@ export async function logActivity(
 }
 
 const SUMMARY_SQL = `
-  SELECT p.*, mu.name AS manager_name,
+  SELECT p.*, mu.name AS manager_name, CASE WHEN ${secretSql('p')} THEN 1 ELSE 0 END AS secret,
     COALESCE((
       SELECT t.id AS id, t.name AS name, t.end_date AS [date],
         t.baseline_end AS baselineDate, CAST(CASE WHEN t.status = 'done' THEN 1 ELSE 0 END AS BIT) AS done
@@ -89,12 +90,80 @@ export async function listProjects(quarterId: number | null, visibleTo: number |
     [quarterId, visibleTo, todayIso()],
   );
   const blocks = await blockedByMap();
+  // A secret project seen from outside says nothing of what holds it up.
+  const outside = visibleTo === null || !rows.some((r) => r.secret) ? new Set<number>() : await secretOutsideIds(visibleTo);
   return rows.map((r) => {
+    if (outside.has(r.id)) Object.assign(r, { blocker: null, last_comment: null, open_risks: 0 });
     const p = mapProject({ ...r, milestones: normaliseMilestones(r.milestones) });
     const { description, objective, scope, baselineStart, createdAt, updatedAt, departmentIds, allDepartments, ...summary } = p;
     void description, objective, scope, baselineStart, createdAt, updatedAt, departmentIds, allDepartments;
     return { ...summary, blockedBy: blocks.get(p.id) ?? [] };
   });
+}
+
+/**
+ * Who must sign a closure request off, and what each has said. A sign-off is a line of the project's log
+ * ('closure.signoff', with the request it answers): the last one of each person counts.
+ */
+export async function signoffsOf(q: Queryable, projectId: number, requestId: number, _createdAt: string, signers: number[]): Promise<ClosureSignoff[]> {
+  const { rows: said } = await q.query(
+    `SELECT a.user_id, a.detail, a.created_at FROM activity a
+      WHERE a.project_id = $1 AND a.action = 'closure.signoff' AND JSON_VALUE(a.detail, '$.requestId') = $2 ORDER BY a.created_at, a.id`,
+    [projectId, String(requestId)],
+  );
+  const last = new Map<number, { decision: 'approve' | 'reject'; at: string; note: string | null }>();
+  for (const r of said) {
+    if (!r.user_id) continue;
+    const d = (typeof r.detail === 'string' ? JSON.parse(r.detail) : r.detail) ?? {};
+    last.set(r.user_id, { decision: d.decision === 'reject' ? 'reject' : 'approve', at: new Date(r.created_at).toISOString(), note: d.note ?? null });
+  }
+  const ids = [...new Set([...signers, ...last.keys()])];
+  if (!ids.length) return [];
+  const { rows: people } = await q.query('SELECT id, name FROM users WHERE id IN (SELECT CAST(value AS INT) FROM OPENJSON($1))', [ids]);
+  const nameOf = new Map(people.map((u) => [u.id as number, u.name as string]));
+  return ids
+    .filter((id) => nameOf.has(id))
+    .map((id) => ({ userId: id, name: nameOf.get(id)!, decision: last.get(id)?.decision ?? null, at: last.get(id)?.at ?? null, note: last.get(id)?.note ?? null }));
+}
+
+/** Whoever signs a closure off is one of the project's key stakeholders: says who is not. */
+export async function assertKeyStakeholders(q: Queryable, ids: number[], stakeholders: unknown): Promise<void> {
+  const key = new Set(await keyStakeholderIds(q, stakeholders));
+  const not = ids.filter((u) => !key.has(u));
+  if (!not.length) return;
+  const { rows } = await q.query('SELECT name FROM users WHERE id IN (SELECT CAST(value AS INT) FROM OPENJSON($1)) ORDER BY name', [not]);
+  throw new HttpError(400, `Only the project's key stakeholders sign its closure off: ${rows.map((r) => r.name).join(', ') || 'this person'} ${not.length > 1 ? 'are' : 'is'} not among them. Add them to the key stakeholders first (Details).`);
+}
+
+/** The secret projects this person sees only from outside. */
+export async function secretOutsideIds(userId: number): Promise<Set<number>> {
+  const { rows } = await db.query(`SELECT p.id FROM projects p WHERE ${secretOutsiderSql('p', '$1')}`, [userId]);
+  return new Set(rows.map((r) => r.id as number));
+}
+
+/** What a secret project shows outside those who run it: who runs it, its dates, its phases and its milestones. */
+export function outlineOf(detail: ProjectDetail): ProjectDetail {
+  const p = detail.project;
+  return {
+    project: {
+      ...p,
+      description: null, objective: null, scope: null, gate: null, successMetric: null, successTarget: null, pmTarget: null, problemStatement: null,
+      stakeholders: null, businessCase: null, resources: null, riskPlan: null, deliverables: null, acceptanceCriteria: null,
+      budget: null, blocker: null, lastComment: null, openRisks: 0, signoff: [],
+    },
+    dependsOn: [],
+    members: detail.members.filter((m) => m.userId === p.managerId),
+    tasks: detail.tasks
+      .filter((t) => t.kind !== 'task')
+      .map((t) => ({ ...t, notes: null, blocker: null, updateComment: null, ownerName: null, coOwners: null, responsibleDept: null, escalateTo: null, assigneeId: null, stream: null })),
+    dependencies: [],
+    updates: [],
+    risks: [],
+    activity: [],
+    meetingNotes: [],
+    closure: null,
+    restricted: true,
+  };
 }
 
 export async function loadDetail(projectId: number): Promise<ProjectDetail | null> {
@@ -130,6 +199,12 @@ export async function loadDetail(projectId: number): Promise<ProjectDetail | nul
     db.query('SELECT department_id FROM project_departments WHERE project_id = $1 ORDER BY department_id', [projectId]),
   ]);
   project.departmentIds = beneficiaries.rows.map((r) => r.department_id as number);
+  const extras = await readExtras(db, projectId);
+  project.pmTarget = extras.pmTarget;
+  project.signoff = extras.signoff;
+  project.keyStakeholders = await keyStakeholderIds(db, project.stakeholders);
+  const closureRequest = closure.rows[0] ? mapClosure(closure.rows[0]) : null;
+  if (closureRequest) closureRequest.signoffs = await signoffsOf(db, projectId, closureRequest.id, closureRequest.createdAt, extras.signoff);
   const allNotes = notes.rows.map(mapNote);
   const notesByUpdate = new Map<number, ReturnType<typeof mapNote>[]>();
   for (const n of allNotes) {
@@ -140,14 +215,14 @@ export async function loadDetail(projectId: number): Promise<ProjectDetail | nul
   }
   return {
     project,
-    members: members.rows.map((m) => ({ userId: m.user_id, role: teamRoleOf(m.role) })),
+    members: members.rows.map((m) => ({ userId: m.user_id, role: teamRoleOf(m.role), roles: memberRoles(extras, m.user_id, m.role) })),
     tasks: tasks.rows.map(mapTask),
     dependencies: deps.rows.map(mapDependency),
     updates: updates.rows.map((u) => mapUpdate(u, notesByUpdate.get(u.id) ?? [])),
     risks: risks.rows.map(mapRisk),
     activity: activity.rows.map(mapActivity),
     meetingNotes: allNotes,
-    closure: closure.rows[0] ? mapClosure(closure.rows[0]) : null,
+    closure: closureRequest,
     dependsOn: await dependsOn(projectId),
   };
 }

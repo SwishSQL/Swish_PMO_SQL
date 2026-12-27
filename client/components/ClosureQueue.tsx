@@ -24,6 +24,7 @@ interface Pending {
   checklistFileName: string | null;
   requestedByName: string | null;
   createdAt: string;
+  signoffs: { userId: number; name: string; decision: 'approve' | 'reject' | null }[];
 }
 
 /**
@@ -77,12 +78,18 @@ export function ClosureQueue() {
                 {p.openMilestones > 0 ? t('closureOpenMilestones', { n: p.openMilestones }) : t('closureAllMilestones')}
               </div>
               {p.note && <div style={{ fontSize: 13.5 }}>{p.note}</div>}
+              {p.signoffs.length > 0 && (
+                <div className="closure-signs" data-done={p.signoffs.every((x) => x.decision === 'approve') || undefined}>
+                  {t('so_progress', { done: p.signoffs.filter((x) => x.decision === 'approve').length, total: p.signoffs.length })}
+                  {p.signoffs.some((x) => x.decision !== 'approve') && <> · {t('so_waitingFor', { names: p.signoffs.filter((x) => x.decision !== 'approve').map((x) => x.name).join(lang === 'ar' ? '، ' : ', ') })}</>}
+                </div>
+              )}
               <div style={{ fontSize: 13.5 }}>
                 <DeliveryDoc requestId={p.id} url={p.deliveryUrl} fileName={p.deliveryFileName} reportFileName={p.reportFileName} checklistFileName={p.checklistFileName} />
               </div>
             </div>
             <div className="toolbar">
-              <button className="btn btn-sm btn-primary" onClick={() => setDeciding({ p, decision: 'approve' })}>
+              <button className="btn btn-sm btn-primary" disabled={p.signoffs.some((x) => x.decision !== 'approve')} title={p.signoffs.some((x) => x.decision !== 'approve') ? t('so_waitingFor', { names: p.signoffs.filter((x) => x.decision !== 'approve').map((x) => x.name).join(', ') }) : undefined} onClick={() => setDeciding({ p, decision: 'approve' })}>
                 {t('closureApprove')}
               </button>
               <button className="btn btn-sm" onClick={() => setDeciding({ p, decision: 'reject' })}>

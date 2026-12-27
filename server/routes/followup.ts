@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import type { Request } from 'express';
 import { db } from '../db';
-import { HttpError, canEditProject, canGovernProject, canViewProject, isMyTask, route, seesWholePlan, can } from '../auth';
+import { HttpError, canEditProject, canGovernProject, canReadProject, isMyTask, route, seesWholePlan, can } from '../auth';
 import { mapDeadlineChange, mapEscalation } from '../mappers';
 import { logActivity, resync } from '../service';
 import { deciders, notify } from '../notify';
@@ -22,7 +22,7 @@ async function taskInfo(taskId: number): Promise<{ projectId: number; name: stri
 
 /** Whoever sees the project sees its tasks, except that a team member sees only the ones given to them. */
 async function assertView(req: Request, projectId: number, taskId?: number): Promise<void> {
-  if (!(await canViewProject(req, projectId))) throw new HttpError(404, 'Task not found.');
+  if (!(await canReadProject(req, projectId))) throw new HttpError(404, 'Task not found.');
   if (taskId !== undefined && !(await seesWholePlan(req, projectId)) && !(await isMyTask(req.user!.id, taskId))) {
     throw new HttpError(404, 'Task not found.');
   }

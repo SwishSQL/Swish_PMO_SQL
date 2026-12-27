@@ -2,7 +2,7 @@
 // strings: a project plan is a calendar, not a timeline of instants, so time
 // zones must never shift a milestone by a day.
 
-import type { RiskEntry } from './stageRequirements';
+import type { PlanRow, RiskEntry } from './stageRequirements';
 import type { Permission, RoleKind } from './permissions';
 import type { Holiday } from './calendar';
 export type { Permission, RoleKind } from './permissions';
@@ -70,10 +70,10 @@ export interface RoleDef {
 }
 
 /** What the project assistant proposes: reviewed and edited by the person, then sent to the normal creation. */
-/** A stakeholder of a new project: one who takes part and is given tasks, or one kept informed. */
+/** A key stakeholder of a new project and what they are on it: one role or several (PROJECT_ROLES). */
 export interface Stakeholder {
   userId: number;
-  role: 'Task assignee' | 'FYI';
+  roles: string[];
 }
 
 export interface ProjectDraft {
@@ -100,6 +100,12 @@ export interface ProjectDraft {
   deliverables: string;
   successMetric: string;
   successTarget: string;
+  /** The project manager's own, higher target (optional); successTarget is the company's minimum. */
+  pmTarget?: string;
+  /** The work plan, as the form holds it. */
+  plan?: PlanRow[];
+  /** A secret project: only its general timeline is shared outside those who run it. */
+  secret?: boolean;
   acceptanceCriteria: string;
   startDate: string;
   endDate: string;
@@ -124,6 +130,11 @@ export interface ProjectDraftData {
   endDate: string;
   /** What each stage must state, by field (shared/stageRequirements.ts). */
   stage: Record<string, string>;
+  /** The work plan (the Execution slide), in the order it was typed: tasks, and the milestones added to the Start one. */
+  plan?: PlanRow[];
+  secret?: boolean;
+  /** Who signs the closure off, picked from the key stakeholders. */
+  signoff?: number[];
   /** The plan project it delivers, and the program it is created in, when it was started from one. */
   initiativeId: number | null;
   programId: number | null;
@@ -305,6 +316,16 @@ export interface ClosureRequest {
   /** The two documents a project cannot close without. */
   reportFileName: string | null;
   checklistFileName: string | null;
+  /** The people who must sign the closure off, and what each has said so far. */
+  signoffs: ClosureSignoff[];
+}
+
+export interface ClosureSignoff {
+  userId: number;
+  name: string;
+  decision: 'approve' | 'reject' | null;
+  at: string | null;
+  note: string | null;
 }
 
 export interface Department {
@@ -368,6 +389,8 @@ export interface ProjectSummary {
   lastComment: string | null;
   lastUpdateWeek: string | null;
   openRisks: number;
+  /** A secret project: outside those who run it, only its general timeline is shared. */
+  secret?: boolean;
 }
 
 export interface MilestoneLite {
@@ -389,6 +412,12 @@ export interface Project extends ProjectSummary {
   gate: string | null;
   successMetric: string | null;
   successTarget: string | null;
+  /** The project manager's own, higher target; successTarget is the company's minimum, which the project is measured against. */
+  pmTarget: string | null;
+  /** The accounts among the key stakeholders: only they can be named to sign the closure off. */
+  keyStakeholders: number[];
+  /** The people the PMO named to sign the closure off. */
+  signoff: number[];
   problemStatement: string | null;
   stakeholders: string | null;
   businessCase: string | null;
@@ -441,7 +470,10 @@ export interface Dependency {
 
 export interface Member {
   userId: number;
+  /** What they may do on the project: Project manager, Team member, Task assignee or FYI (accessRoleOf their roles). */
   role: string;
+  /** What they are on the project, one role or several (PROJECT_ROLES). Empty for the project manager. */
+  roles: string[];
 }
 
 export interface StatusUpdate {
@@ -555,6 +587,8 @@ export interface ProjectDetail {
   meetingNotes: MeetingNote[];
   /** The latest request to close this project, if there ever was one. */
   closure: ClosureRequest | null;
+  /** A secret project seen from outside: only its general timeline is here. */
+  restricted?: boolean;
 }
 
 /** One milestone on the portfolio-wide Milestones page. */
@@ -680,22 +714,71 @@ export interface Meta {
 
 /**
  * What a person is on one project, whatever their role in the company. The project manager runs it and is never
- * picked here. The three the project manager chooses from when adding someone:
- *   Team member    takes part in the project: sees it, and works on what is given to them.
- *   Task assignee  is given particular tasks: sees the project once they have one, and only works on those.
- *   FYI            is kept informed: sees the project and changes nothing in it.
+ * picked here. Everyone added is given one role or several, and sees the project:
+ *   Team member            takes part in delivering the project.
+ *   Subject matter expert  advises in their field.
+ *   Stakeholder            is kept informed of the project, its updates and its results (for information).
+ *   Reviewer               reviews what is delivered before it is accepted.
+ *   Task owner             answers for the tasks given to them.
  */
-export const PROJECT_ROLES = ['Team member', 'Task assignee', 'FYI'] as const;
-/** Roles given before the three above: kept where they are already set, no longer offered. They read as Team member. */
+export const PROJECT_ROLES = ['Team member', 'Subject matter expert', 'Stakeholder', 'Reviewer', 'Task owner'] as const;
+export type ProjectRole = (typeof PROJECT_ROLES)[number];
+/**
+ * What the roles of a person let them do, which is what project_members.role holds:
+ *   Team member    works on the project;
+ *   Task assignee  works on the tasks given to them;
+ *   FYI            reads the project and changes nothing in it.
+ */
+export const ACCESS_ROLES = ['Team member', 'Task assignee', 'FYI'] as const;
+/** Roles given before these: kept where they are already set, no longer offered. */
 export const LEGACY_TEAM_ROLES = ['Team lead', 'Subject matter expert', 'Stakeholder / Reviewer', 'PMO coordinator'] as const;
-export const TEAM_ROLES = ['Project manager', ...PROJECT_ROLES, ...LEGACY_TEAM_ROLES] as const;
+export const TEAM_ROLES = ['Project manager', ...ACCESS_ROLES, ...LEGACY_TEAM_ROLES] as const;
 export type TeamRole = (typeof TEAM_ROLES)[number];
-/** The role of someone added without one being said. */
+/** The access of someone added without a role being said. */
 export const DEFAULT_TEAM_ROLE: TeamRole = 'Team member';
-/** Sees the project only once a task is theirs. 'Member' is what it was called before, and how the database still writes it. */
+/** Works only on the tasks given to them. 'Member' is what it was called before, and how the database still writes it. */
 export const TASK_ONLY_ROLES: readonly string[] = ['Task assignee', 'Member'];
 /** Sees the project and changes nothing in it. */
 export const READ_ONLY_TEAM_ROLE: TeamRole = 'FYI';
+
+/** The roles in a list, each once, in the order they are offered; anything else is left out. */
+export function projectRolesOf(v: unknown): ProjectRole[] {
+  const given = Array.isArray(v) ? v : [];
+  return PROJECT_ROLES.filter((r) => given.includes(r));
+}
+
+/** What a set of roles lets a person do on the project. Someone who is only a stakeholder is kept informed. */
+export function accessRoleOf(roles: readonly string[]): (typeof ACCESS_ROLES)[number] {
+  if (roles.includes('Team member') || roles.includes('Subject matter expert') || roles.includes('Reviewer')) return 'Team member';
+  if (roles.includes('Task owner')) return 'Task assignee';
+  return 'FYI';
+}
+
+/** The roles of someone whose roles were never listed: read from what they may do (and from the older role names). */
+export function rolesFromAccess(role: string | null | undefined): ProjectRole[] {
+  switch (role) {
+    case 'Project manager':
+      return [];
+    case 'Member':
+    case 'Task assignee':
+      return ['Task owner'];
+    case 'FYI':
+      return ['Stakeholder'];
+    case 'Subject matter expert':
+      return ['Subject matter expert'];
+    case 'Stakeholder / Reviewer':
+      return ['Stakeholder', 'Reviewer'];
+    default:
+      return ['Team member'];
+  }
+}
+
+/** The roles of a picked stakeholder, also one saved before a person could hold several. */
+export function stakeholderRoles(m: { roles?: unknown; role?: unknown } | null | undefined): ProjectRole[] {
+  const listed = projectRolesOf(m?.roles);
+  if (listed.length) return listed;
+  return typeof m?.role === 'string' && m.role ? rolesFromAccess(m.role) : [];
+}
 
 /** Every role a person holds, their company role first. */
 export function rolesOf(u: { companyRoleId: string | null; roleIds: string[] }): string[] {

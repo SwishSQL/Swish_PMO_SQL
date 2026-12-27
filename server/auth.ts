@@ -7,7 +7,7 @@ import type { Permission, User } from '../shared/types';
 import { ADMIN_ROLE_ID, permissionsFromList } from '../shared/permissions';
 import { mapUser } from './mappers';
 import { isOwnerEmail } from './ownerEmails';
-import { managesSql, projectVisibleSql, projectWorkSql, roleColumnsSql } from './visibility';
+import { managesSql, projectVisibleSql, projectWorkSql, roleColumnsSql, secretOutsiderSql } from './visibility';
 
 export const SESSION_COOKIE = 'pmo_session';
 // A session ends this many days after it was last used, and in any case this many after signing in.
@@ -310,6 +310,22 @@ export async function isMyTask(userId: number, taskId: number): Promise<boolean>
 export async function canViewProject(req: Request, projectId: number): Promise<boolean> {
   if (can(req, 'projects.view_all') || can(req, 'projects.edit_all')) return true;
   return isOnTeam(req.user!.id, projectId);
+}
+
+/**
+ * A secret project shows its details only to those who run it, work on it or sign it off, and to those who see
+ * every project. Anyone else who may open it (a department that receives its outcome, someone on it for
+ * information) gets its general timeline. True for a project that is not secret.
+ */
+export async function seesProjectDetails(req: Request, projectId: number): Promise<boolean> {
+  if (can(req, 'projects.view_all') || can(req, 'projects.edit_all')) return true;
+  const { rows } = await db.query(`SELECT 1 FROM projects p WHERE p.id = $1 AND ${secretOutsiderSql('p', '$2')}`, [projectId, req.user!.id]);
+  return rows.length === 0;
+}
+
+/** Whoever may open the project and read what is in it: not someone who sees a secret project from outside. */
+export async function canReadProject(req: Request, projectId: number): Promise<boolean> {
+  return (await canViewProject(req, projectId)) && (await seesProjectDetails(req, projectId));
 }
 
 export function seesAllProjects(req: Request): boolean {

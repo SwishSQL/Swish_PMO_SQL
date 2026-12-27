@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import type { Request } from 'express';
 import { db } from '../db';
-import { HttpError, canEditProject, canGovernProject, canViewProject, isMyTask, route, seesWholePlan } from '../auth';
+import { HttpError, canEditProject, canGovernProject, canReadProject, isMyTask, route, seesWholePlan } from '../auth';
 import { logActivity } from '../service';
 import { idParam } from '../validate';
 
@@ -19,7 +19,7 @@ async function taskProject(taskId: number): Promise<number> {
 
 /** Whoever may read the task's history: those who see the whole plan, and those it is given to. */
 async function assertCanSee(req: Request, taskId: number, projectId: number): Promise<void> {
-  if (!(await canViewProject(req, projectId))) throw new HttpError(404, 'Task not found.');
+  if (!(await canReadProject(req, projectId))) throw new HttpError(404, 'Task not found.');
   if (!(await seesWholePlan(req, projectId)) && !(await isMyTask(req.user!.id, taskId))) throw new HttpError(404, 'Task not found.');
 }
 
@@ -48,7 +48,7 @@ attachmentsRouter.get(
   '/projects/:projectId/attachments',
   route(async (req, res) => {
     const projectId = idParam(req.params.projectId);
-    if (!(await canViewProject(req, projectId))) throw new HttpError(404, 'Project not found.');
+    if (!(await canReadProject(req, projectId))) throw new HttpError(404, 'Project not found.');
     const whole = await seesWholePlan(req, projectId);
     const { rows } = await db.query(
       `SELECT a.id, a.task_id, a.name, a.size, a.uploaded_by, a.created_at, u.name AS uploader, t.name AS task_name, t.kind AS task_kind

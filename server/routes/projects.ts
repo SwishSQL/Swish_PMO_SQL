@@ -2,24 +2,25 @@ import { Router } from 'express';
 import type { Request } from 'express';
 import { db } from '../db';
 import type { Queryable } from '../db';
-import { HttpError, can, canEditProject, seesProjectInternals, withoutInternals, canGovernProject, canViewProject, isMyTask, requirePermission, route, seesAllProjects, seesWholePlan } from '../auth';
+import { HttpError, can, canEditProject, canReadProject, seesProjectDetails, seesProjectInternals, withoutInternals, canGovernProject, canViewProject, isMyTask, requirePermission, route, seesAllProjects, seesWholePlan } from '../auth';
 import { mapDependency, mapMilestoneUpdate, mapNote, mapRisk, mapTask, mapUpdate } from '../mappers';
-import { assertMilestonesDone, listProjects, loadDetail, logActivity, nextProjectCode, refreshStatus, resync, runProjectIds, setClosureMilestone } from '../service';
+import { assertKeyStakeholders, assertMilestonesDone, listProjects, loadDetail, logActivity, outlineOf, secretOutsideIds, nextProjectCode, refreshStatus, resync, runProjectIds, setClosureMilestone } from '../service';
 import { joinAsAssignee, linkPeople, splitList } from '../people';
 import { deciders, notify, accountsNamed } from '../notify';
 import { loadCalendar } from '../calendar';
-import { STORED_TASK_ASSIGNEE, hasPermSql, projectVisibleSql, storedTeamRole, taskVisibleSql, teamRoleOf } from '../visibility';
+import { STORED_TASK_ASSIGNEE, hasPermSql, projectVisibleSql, secretOutsiderSql, storedTeamRole, taskVisibleSql, teamRoleOf } from '../visibility';
 import { permissionsOf } from '../roles';
 import { date, idParam, int, oneOf, optDate, optInt, optStr, str } from '../validate';
-import { DEFAULT_TEAM_ROLE, HEALTHS, PRIORITIES, PROJECT_ROLES, STAGES, TEAM_ROLES } from '../../shared/types';
+import { DEFAULT_TEAM_ROLE, HEALTHS, PRIORITIES, PROJECT_ROLES, STAGES, TEAM_ROLES, accessRoleOf, projectRolesOf, rolesFromAccess, stakeholderRoles } from '../../shared/types';
 import { LEADS_PROJECTS } from '../../shared/permissions';
-import type { TeamRole } from '../../shared/types';
 import type { Task } from '../../shared/types';
 import { createsCycle } from '../../shared/schedule';
 import { isBaselined, lockedError, pushSuccessors } from '../plan';
 import { addDays, diffDays, todayIso, weekStart } from '../../shared/dates';
 import { PROJECT_PHASES } from '../../shared/phases';
-import { hasBeneficiaries, milestoneDateProblems, missingForCreation, riskEntries, RISK_LEVELS } from '../../shared/stageRequirements';
+import { hasBeneficiaries, milestoneDateProblems, missingForCreation, planTasks, riskEntries, RISK_LEVELS } from '../../shared/stageRequirements';
+import type { PlanTask } from '../../shared/stageRequirements';
+import { dropExtras, keyStakeholderIds, readExtras, rolesToKeep, writeExtras } from '../projectExtras';
 import { assertNotBlocked, releaseDependents, setDependsOn } from '../projectDeps';
 import { planScope } from '../planScope';
 import { dropDraft } from './projectDrafts';
@@ -78,11 +79,12 @@ async function assertTaskInProject(taskId: number, projectId: number): Promise<v
 
 /**
  * The plan's shape: phases hold milestones, and a milestone holds the tasks that lead to it. A phase sits at the top
- * (or inside another phase), a milestone at the top or inside a phase, and a task only inside a milestone.
+ * (or inside another phase), a milestone at the top or inside a phase, and a task inside a milestone, or straight
+ * inside a phase (the tasks of the work plan stated when the project is created).
  */
-const FITS: Record<string, (string | null)[]> = { summary: [null, 'summary'], milestone: [null, 'summary'], task: ['milestone'] };
+const FITS: Record<string, (string | null)[]> = { summary: [null, 'summary'], milestone: [null, 'summary'], task: ['milestone', 'summary'] };
 const MISFIT: Record<string, string> = {
-  task: 'A task goes inside a milestone: select the milestone first, then add the task.',
+  task: 'A task goes inside a milestone or a phase: select one first, then add the task.',
   milestone: 'A milestone goes inside a phase (or at the top of the plan), not inside a task or another milestone.',
   summary: 'A phase goes at the top of the plan, or inside another phase.',
 };
@@ -192,11 +194,29 @@ async function saveBeneficiaries(q: Queryable, projectId: number, { all, ids }: 
   }
 }
 
-/** The stakeholders picked for a new project, and what each is: given tasks, or kept informed. */
-function readStakeholders(v: unknown): { userId: number; role: 'Task assignee' | 'FYI' }[] {
+/** The key stakeholders picked for a new project, and what each is on it: one role or several. */
+function readStakeholders(v: unknown): { userId: number; roles: string[] }[] {
   if (v == null) return [];
   if (!Array.isArray(v) || v.length > 200) throw new HttpError(400, 'Key stakeholders must be a list of at most 200 people.');
-  return v.map((m: any) => ({ userId: int(m?.userId, 'Stakeholder'), role: oneOf(m?.role ?? 'Task assignee', 'Stakeholder role', ['Task assignee', 'FYI'] as const) }));
+  return v.map((m: any) => {
+    const userId = int(m?.userId, 'Stakeholder');
+    if (m?.roles !== undefined && (!Array.isArray(m.roles) || m.roles.some((r: unknown) => !(PROJECT_ROLES as readonly unknown[]).includes(r)))) {
+      throw new HttpError(400, `Stakeholder role must be one or several of: ${PROJECT_ROLES.join(', ')}.`);
+    }
+    if (m?.roles === undefined && m?.role !== undefined) oneOf(m.role, 'Stakeholder role', ['Task assignee', 'FYI'] as const);
+    const roles = stakeholderRoles(m);
+    // With no role said, a key stakeholder is one: kept informed.
+    return { userId, roles: roles.length ? roles : ['Stakeholder'] };
+  });
+}
+
+/** Who signs the closure off, as a form sends it: accounts among the key stakeholders it names. */
+async function readSigners(b: Record<string, any>): Promise<number[]> {
+  if (b.signoff == null) return [];
+  if (!Array.isArray(b.signoff) || b.signoff.length > 30) throw new HttpError(400, 'At most 30 people sign a closure off.');
+  const ids = [...new Set<number>(b.signoff.map((x: unknown) => int(x, 'Person')))];
+  await assertKeyStakeholders(db, ids, b.stakeholders);
+  return ids;
 }
 
 /** The lines of the Risk Register sent with a new project. */
@@ -204,6 +224,35 @@ function readRisks(v: unknown): { title: string; level: (typeof RISK_LEVELS)[num
   const rows = riskEntries(v);
   if (rows.length > 100) throw new HttpError(400, 'At most 100 risks.');
   return rows.map((r) => ({ title: str(r.title, 'Risk description', 240), level: r.level, action: optStr(r.action, 'Action required', 4000) }));
+}
+
+/** The tasks of the work plan sent with a new project: named, dated inside the project, given to an active person or to nobody. */
+function readPlanTasks(v: unknown, startDate: string, endDate: string): PlanTask[] {
+  if (v != null && !Array.isArray(v)) throw new HttpError(400, 'The tasks of the work plan must be a list.');
+  const rows = planTasks(v);
+  if (rows.length > 300) throw new HttpError(400, 'At most 300 tasks when a project is created: add the rest in its plan.');
+  return rows.map((t) => {
+    const name = str(t.name, 'Task name', 200);
+    const from = date(t.startDate, `The start date of the task "${name}"`);
+    const to = date(t.endDate, `The finish date of the task "${name}"`);
+    if (to < from) throw new HttpError(400, `Task "${name}": the finish is before the start.`);
+    if (from < startDate || to > endDate) throw new HttpError(400, `Task "${name}" is outside the project dates (${startDate} to ${endDate}).`);
+    return { name, startDate: from, endDate: to, assigneeId: t.assigneeId };
+  });
+}
+
+/**
+ * Whoever is given a task of the work plan is an active person, and (as for any task) one the creator may give work
+ * to: the PMO anyone, everyone else the people of the project's department or someone with no department yet.
+ */
+async function assertPlanPeople(req: Request, departmentId: number, b: any): Promise<void> {
+  const ids = [...new Set(planTasks(b.tasks).map((t) => t.assigneeId).filter((x): x is number => x !== null))];
+  if (!ids.length) return;
+  const { rows } = await db.query('SELECT id, name, department_id FROM users WHERE active = 1 AND id IN (SELECT CAST(value AS INT) FROM OPENJSON($1))', [ids]);
+  if (rows.length !== ids.length) throw new HttpError(400, 'A task of the work plan is given to someone who has no active account.');
+  if (can(req, 'projects.edit_all')) return;
+  const other = rows.find((u) => u.department_id !== null && u.department_id !== departmentId);
+  if (other) throw new HttpError(400, `${other.name} is in another department: give the task to someone of the project's department, or ask their department head once the project exists.`);
 }
 
 /** Those of these people who can open the project: a notice about one they cannot open would lead nowhere. */
@@ -222,10 +271,10 @@ async function whoSees(projectId: number, userIds: number[]): Promise<number[]> 
  * Every project has an owner, a department and a sponsor from the start, the departments that receive its outcome,
  * and each stage's required information. legacy: a request made before those were asked (see missingForCreation).
  */
-export function assertComplete(b: any, legacy = false): void {
+export function assertComplete(b: any, legacy = false, noPlan = false): void {
   if (!String(b.sponsor ?? '').trim()) throw new HttpError(400, 'Name the project sponsor.');
   if (!legacy && !hasBeneficiaries(b)) throw new HttpError(400, 'Choose the department(s) that will receive the outcome.');
-  const missing = missingForCreation(b, 'en', legacy);
+  const missing = missingForCreation(b, 'en', legacy, noPlan);
   if (missing.length) throw new HttpError(400, `The project is not complete yet. Still missing: ${missing.map((m) => `${m.phase}: ${m.items.join(', ')}`).join('; ')}.`);
   // A milestone is optional in every stage, but one that is given must sit inside the project's dates.
   const wrong = milestoneDateProblems(b);
@@ -259,6 +308,10 @@ export async function createProject(n: NewProject): Promise<number> {
   const beneficiaries = readBeneficiaries(b);
   const stakeholders = readStakeholders(b.team);
   const risks = readRisks(b.risks);
+  const planned = readPlanTasks(b.tasks, startDate, endDate);
+  const secret = b.secret === true;
+  const pmTarget = optStr(b.pmTarget, 'Project manager target', 2000);
+  const signers = await readSigners(b);
   const id = await db.tx(async (q) => {
     if (n.before) await n.before(q);
     const code = await nextProjectCode(q);
@@ -305,16 +358,21 @@ export async function createProject(n: NewProject): Promise<number> {
         [projectId, int(userId, 'Member')],
       );
     }
-    // Key stakeholders join the team as what they were picked as.
-    for (const m of stakeholders) {
+    // Key stakeholders join the team as what they were picked as. One named without being picked (written by name,
+    // by the assistant or an import) joins as a stakeholder: every key stakeholder with an account is on the team.
+    const picked = new Set(stakeholders.map((m) => m.userId));
+    const named = (await keyStakeholderIds(q, b.stakeholders)).filter((u) => !picked.has(u)).map((userId) => ({ userId, roles: ['Stakeholder'] }));
+    for (const m of [...stakeholders, ...named]) {
       if (m.userId === managerId) continue;
       await q.query(
         `INSERT INTO project_members (project_id, user_id, role) SELECT $1, u.id, $3 FROM users u
           WHERE u.id = $2 AND u.active = 1 AND NOT EXISTS (SELECT 1 FROM project_members WHERE project_id = $1 AND user_id = $2)`,
-        [projectId, m.userId, storedTeamRole(m.role)],
+        [projectId, m.userId, storedTeamRole(accessRoleOf(m.roles))],
       );
     }
     await saveBeneficiaries(q, projectId, beneficiaries);
+    const roles = rolesToKeep(stakeholders.filter((m) => m.userId !== managerId));
+    if (secret || pmTarget || signers.length || Object.keys(roles).length) await writeExtras(q, projectId, { secret, pmTarget, signoff: signers, roles });
     // The Risk Register is the project manager's: each line is a risk of theirs, its action the mitigation.
     for (const r of risks) {
       await q.query(`INSERT INTO risks (project_id, kind, title, impact, likelihood, owner_id, mitigation) VALUES ($1, 'risk', $2, $3, $3, $4, $5)`, [
@@ -351,13 +409,28 @@ export async function createProject(n: NewProject): Promise<number> {
       const started = phaseRows.filter((p) => p.from <= d);
       return (started[started.length - 1] ?? phaseRows[0]).id;
     };
-    for (const m of milestones) {
-      if (!m?.name?.trim()) continue;
-      const d = date(m.date, 'Milestone date');
-      await q.query(
-        `INSERT INTO tasks (project_id, parent_id, kind, name, start_date, end_date, sort) VALUES ($1, $2, 'milestone', $3, $4, $4, $5)`,
-        [projectId, phaseFor((m as { phase?: unknown }).phase, d), str(m.name, 'Milestone name', 160), d, (sort += 10)],
-      );
+    // The work plan reads in the order of its dates, a milestone before the tasks that start on its day. Milestones
+    // sent with no work plan (an import, an older request) keep the order they were given in.
+    type Item = { m?: { name: string; date: string; phase?: unknown }; t?: PlanTask; at: string };
+    const items: Item[] = [
+      ...milestones.filter((m) => m?.name?.trim()).map((m) => ({ m, at: date(m.date, 'Milestone date') })),
+      ...planned.map((t) => ({ t, at: t.startDate })),
+    ];
+    if (planned.length) items.sort((a, b2) => (a.at < b2.at ? -1 : a.at > b2.at ? 1 : Number(!!a.t) - Number(!!b2.t)));
+    for (const it of items) {
+      if (it.m) {
+        await q.query(
+          `INSERT INTO tasks (project_id, parent_id, kind, name, start_date, end_date, sort) VALUES ($1, $2, 'milestone', $3, $4, $4, $5)`,
+          [projectId, phaseFor(it.m.phase, it.at), str(it.m.name, 'Milestone name', 160), it.at, (sort += 10)],
+        );
+      } else if (it.t) {
+        // A task sits in the phase its start falls in; whoever it is given to joins the team for it.
+        await q.query(
+          `INSERT INTO tasks (project_id, parent_id, kind, name, start_date, end_date, assignee_id, sort) VALUES ($1, $2, 'task', $3, $4, $5, $6, $7)`,
+          [projectId, phaseFor(undefined, it.t.startDate), it.t.name, it.t.startDate, it.t.endDate, it.t.assigneeId, (sort += 10)],
+        );
+        if (it.t.assigneeId && it.t.assigneeId !== managerId) await joinAsAssignee(q, projectId, it.t.assigneeId);
+      }
     }
     await resync(q, projectId);
     await logActivity(q, projectId, actor.id, 'project.created', { code, name });
@@ -371,8 +444,15 @@ export async function createProject(n: NewProject): Promise<number> {
   await notify(db, [ownerId], { kind: 'project.owner', projectId: id, data: { project: name, by: actor.name } }, actor.id);
   // A named stakeholder gets the stakeholder notice below instead of this one.
   const named = new Set(await accountsNamed(db, String(b.stakeholders ?? '').split(/\s*[,،\n]\s*/).filter(Boolean)));
-  const others = team.map((r) => r.user_id as number).filter((u) => u !== ownerId && !named.has(u));
+  // Whoever was given tasks of the work plan hears of them once (the first, and how many more), not of the team.
+  const given = new Map<number, string[]>();
+  for (const t of planned) if (t.assigneeId) given.set(t.assigneeId, [...(given.get(t.assigneeId) ?? []), t.name]);
+  const others = team.map((r) => r.user_id as number).filter((u) => u !== ownerId && !named.has(u) && !given.has(u));
   await notify(db, await whoSees(id, others), { kind: 'team.added', projectId: id, data: { project: name, by: actor.name } }, actor.id);
+  for (const [userId, names] of given) {
+    const { rows: first } = await db.query(`SELECT TOP (1) id FROM tasks WHERE project_id = $1 AND assignee_id = $2 AND kind = 'task' ORDER BY start_date, sort`, [id, userId]);
+    await notify(db, [userId], { kind: 'task.assigned', projectId: id, taskId: first[0]?.id ?? null, data: { name: names.length > 1 ? `${names[0]} (+${names.length - 1})` : names[0], by: actor.name } }, actor.id);
+  }
   if (n.depHead && !team.some((r) => r.user_id === n.depHead)) {
     await notify(db, [n.depHead], { kind: 'project.assigned', projectId: id, data: { project: name, by: actor.name } }, actor.id);
   }
@@ -438,6 +518,7 @@ projectsRouter.post(
       const managerId = optInt(b.managerId, 'Project manager') ?? me;
       await assertCanOwn(managerId, me);
       assertComplete(b);
+      await assertPlanPeople(req, departmentId, b);
       if (!pmo) {
         const { rows: dup } = await db.query("SELECT 1 FROM project_requests WHERE status = 'pending' AND lower(name) = lower($1) AND dimension_id = $2", [name, programId]);
         if (dup.length) throw new HttpError(409, 'A request for a project with this name is already waiting for the PMO in this program.');
@@ -486,6 +567,7 @@ projectsRouter.post(
     const runs = can(req, 'projects.edit_all') || can(req, 'projects.edit_own');
     const managerId = fromPlan ? me : optInt(b.managerId, 'Project manager') ?? assigned ?? (runs ? me : (dep[0].head_user_id ?? me));
     assertComplete(b);
+    await assertPlanPeople(req, departmentId, b);
     if (planInitiative && !fromPlan) {
       // Starting a plan project: only within this person's portfolios, programs and department; a project
       // manager may start any one nobody has started yet (checked above).
@@ -504,6 +586,7 @@ projectsRouter.get(
     if (!(await canViewProject(req, id))) throw new HttpError(404, 'Project not found.');
     const detail = await loadDetail(id);
     if (!detail) throw new HttpError(404, 'Project not found.');
+    if (!(await seesProjectDetails(req, id))) return void res.json(outlineOf(detail));
     res.json((await seesProjectInternals(req, id)) ? detail : { ...detail, project: withoutInternals(detail.project) });
   }),
 );
@@ -574,7 +657,39 @@ projectsRouter.patch(
     if ('sponsor' in b) set('sponsor', optStr(b.sponsor, 'Sponsor', 120), 'sponsor');
     if ('ownerName' in b) set('owner_name', optStr(b.ownerName, 'Owner', 160), 'owner');
     if ('successMetric' in b) set('success_metric', optStr(b.successMetric, 'Success metric', 2000), 'success metric');
-    if ('successTarget' in b) set('success_target', optStr(b.successTarget, 'Success target', 2000), 'success target');
+    if ('successTarget' in b) {
+      const target = optStr(b.successTarget, 'Company target', 2000);
+      // The company's minimum is what the project is measured against: once the project exists, the PMO changes it.
+      if ((target ?? '') !== (cur.success_target ?? '') && !can(req, 'projects.edit_all')) {
+        throw new HttpError(403, 'The company target is the minimum the project is measured against: only the PMO changes it. The project manager target is yours to set.');
+      }
+      set('success_target', target, 'company target');
+    }
+    // Kept beside the project's own columns (server/projectExtras.ts).
+    const extras = await readExtras(db, id);
+    const extraPatch: { secret?: boolean; pmTarget?: string | null } = {};
+    if ('pmTarget' in b) {
+      const v = optStr(b.pmTarget, 'Project manager target', 2000);
+      if ((v ?? '') !== (extras.pmTarget ?? '')) {
+        extraPatch.pmTarget = v;
+        changed.push('project manager target');
+      }
+    }
+    if ('secret' in b && (b.secret === true) !== extras.secret) {
+      extraPatch.secret = b.secret === true;
+      changed.push(b.secret === true ? 'secret: on' : 'secret: off');
+    }
+    const extraChange = Object.keys(extraPatch).length > 0;
+    // Every key stakeholder with an account is on the team, and whoever signs the closure off stays one of them.
+    let keyNow: number[] | null = null;
+    if ('stakeholders' in b) {
+      keyNow = await keyStakeholderIds(db, b.stakeholders);
+      const gone = extras.signoff.filter((u) => !keyNow!.includes(u));
+      if (gone.length) {
+        const { rows: who } = await db.query('SELECT name FROM users WHERE id IN (SELECT CAST(value AS INT) FROM OPENJSON($1)) ORDER BY name', [gone]);
+        throw new HttpError(400, `${who.map((r) => r.name).join(', ') || 'Someone'} ${gone.length > 1 ? 'sign' : 'signs'} the closure of this project off, so ${gone.length > 1 ? 'they stay' : 'stays'} among its key stakeholders. The PMO names someone else to sign off first (Closure sign-off).`);
+      }
+    }
     if ('problemStatement' in b) set('problem_statement', optStr(b.problemStatement, 'Problem statement', 4000), 'problem statement');
     if ('stakeholders' in b) set('stakeholders', optStr(b.stakeholders, 'Key stakeholders', 4000), 'key stakeholders');
     if ('businessCase' in b) set('business_case', optStr(b.businessCase, 'Business case', 4000), 'business case');
@@ -597,10 +712,19 @@ projectsRouter.patch(
     if ('endDate' in b) set('end_date', endDate, 'end date');
     const beneficiaries = 'departmentIds' in b || 'allDepartments' in b ? readBeneficiaries(b) : null;
     if (beneficiaries) set('all_departments', beneficiaries.all, 'beneficiary departments');
-    if (!sets.length) throw new HttpError(400, 'Nothing to change.');
+    if (!sets.length && !extraChange) throw new HttpError(400, 'Nothing to change.');
     await db.tx(async (q) => {
-      await q.query(`UPDATE projects SET ${sets.join(', ')}, updated_at = SYSDATETIMEOFFSET() WHERE id = $1`, vals);
+      await q.query(`UPDATE projects SET ${[...sets, 'updated_at = SYSDATETIMEOFFSET()'].join(', ')} WHERE id = $1`, vals);
+      if (extraChange) await writeExtras(q, id, extraPatch);
       if (beneficiaries) await saveBeneficiaries(q, id, beneficiaries);
+      for (const u of keyNow ?? []) {
+        await q.query(
+          `INSERT INTO project_members (project_id, user_id, role) SELECT $1, $2, 'FYI'
+            WHERE NOT EXISTS (SELECT 1 FROM project_members WHERE project_id = $1 AND user_id = $2)
+              AND NOT EXISTS (SELECT 1 FROM projects WHERE id = $1 AND manager_id = $2)`,
+          [id, u],
+        );
+      }
       if ('managerId' in b) {
         // Only the one who runs it is its project manager: whoever ran it before stays on as a team member.
         await q.query(`UPDATE project_members SET role = $3 WHERE project_id = $1 AND role = 'Project manager' AND user_id <> COALESCE($2, 0)`, [id, b.managerId || null, DEFAULT_TEAM_ROLE]);
@@ -655,6 +779,7 @@ projectsRouter.post(
       // The record outlives the project: it is written without a project, so deleting it does not take it along.
       await logActivity(q, null, req.user!.id, 'project.deleted', { code: rows[0].code, name: rows[0].name, milestones: rows[0].milestones, reason });
       await q.query('DELETE FROM projects WHERE id = $1', [id]);
+      await dropExtras(q, id);
     });
     res.json({ ok: true });
   }),
@@ -733,16 +858,25 @@ projectsRouter.post(
 );
 
 /**
- * What a person is on this project, from the fixed list: a team member (when nothing is said), a task assignee or
- * FYI. The one who runs the project is its Project manager; nobody else can be. A role given before the list
- * changed stays as it is ('Member' was the task assignee).
+ * What a person is on this project: one role or several from the fixed list (a team member when nothing is said),
+ * and what those let them do, which is what project_members.role holds. The one who runs the project is its
+ * Project manager; nobody else can be. A single role named the older way ('Task assignee', 'FYI') is still read.
  */
-function roleFor(m: { userId: number; role?: string }, owner: number | null): TeamRole {
-  if (owner !== null && Number(m.userId) === owner) return 'Project manager';
-  const role = (m.role === 'Member' ? 'Task assignee' : m.role || DEFAULT_TEAM_ROLE) as TeamRole;
-  if (!(TEAM_ROLES as readonly string[]).includes(role)) throw new HttpError(400, `Role must be one of: ${PROJECT_ROLES.join(', ')}.`);
+function rolesFor(m: { userId: number; role?: string; roles?: unknown }, owner: number | null): { stored: string; roles: string[] } {
+  if (owner !== null && Number(m.userId) === owner) return { stored: 'Project manager', roles: [] };
+  const bad = () => new HttpError(400, `Role must be one or several of: ${PROJECT_ROLES.join(', ')}.`);
+  if (m.roles !== undefined) {
+    if (!Array.isArray(m.roles) || m.roles.some((r) => !(PROJECT_ROLES as readonly unknown[]).includes(r))) throw bad();
+    const roles = projectRolesOf(m.roles);
+    if (!roles.length) throw new HttpError(400, `Give each person on the team a role: ${PROJECT_ROLES.join(', ')}.`);
+    return { stored: storedTeamRole(accessRoleOf(roles)), roles };
+  }
+  const role = m.role === 'Member' ? 'Task assignee' : m.role || DEFAULT_TEAM_ROLE;
   if (role === 'Project manager') throw new HttpError(400, 'The project manager is whoever runs the project: change the project manager in Details instead.');
-  return role;
+  if ((PROJECT_ROLES as readonly string[]).includes(role)) return { stored: storedTeamRole(accessRoleOf([role])), roles: [role] };
+  if (!(TEAM_ROLES as readonly string[]).includes(role)) throw bad();
+  // An older role name: kept as it is written, read as the roles it stands for.
+  return { stored: storedTeamRole(role), roles: rolesFromAccess(role) };
 }
 
 /** The PMO sets which projects this one waits for. */
@@ -763,21 +897,29 @@ projectsRouter.put(
   route(async (req, res) => {
     const id = idParam(req.params.id);
     await assertCanGovern(req, id, 'the team');
-    const list: { userId: number; role: string }[] = Array.isArray(req.body?.members) ? req.body.members : [];
+    const list: { userId: number; role?: string; roles?: unknown }[] = Array.isArray(req.body?.members) ? req.body.members : [];
     const { rows: was } = await db.query('SELECT user_id FROM project_members WHERE project_id = $1', [id]);
     // Anyone may be on the team: joining gives no work. Giving work across departments goes through a request.
-    const { rows: own } = await db.query('SELECT manager_id FROM projects WHERE id = $1', [id]);
+    const { rows: own } = await db.query('SELECT manager_id, stakeholders FROM projects WHERE id = $1', [id]);
     const owner = own[0]?.manager_id ?? null;
-    for (const m of list) roleFor(m, owner);
+    const team = list.map((m) => ({ userId: int(m.userId, 'Member'), ...rolesFor(m, owner) }));
+    // The key stakeholders are on the team for as long as the project names them.
+    const sent = new Set(team.map((m) => m.userId));
+    const left = (await keyStakeholderIds(db, own[0]?.stakeholders)).filter((u) => u !== owner && !sent.has(u));
+    if (left.length) {
+      const { rows: who } = await db.query('SELECT name FROM users WHERE id IN (SELECT CAST(value AS INT) FROM OPENJSON($1)) ORDER BY name', [left]);
+      throw new HttpError(400, `${who.map((r) => r.name).join(', ')} ${left.length > 1 ? 'are key stakeholders' : 'is a key stakeholder'} of this project, so ${left.length > 1 ? 'they stay' : 'stays'} on its team. Take them out of the key stakeholders first (Details).`);
+    }
     await db.tx(async (q) => {
       await q.query('DELETE FROM project_members WHERE project_id = $1', [id]);
-      for (const m of list) {
+      for (const m of team) {
         await q.query(
           `INSERT INTO project_members (project_id, user_id, role) SELECT $1, $2, $3
             WHERE NOT EXISTS (SELECT 1 FROM project_members WHERE project_id = $1 AND user_id = $2)`,
-          [id, int(m.userId, 'Member'), storedTeamRole(roleFor(m, owner))],
+          [id, m.userId, m.stored],
         );
       }
+      await writeExtras(q, id, { roles: rolesToKeep(team) });
       await logActivity(q, id, req.user!.id, 'team.updated', { size: list.length });
     });
     const old = new Set(was.map((r) => r.user_id));
@@ -1055,7 +1197,7 @@ projectsRouter.get(
   route(async (req, res) => {
     const taskId = idParam(req.params.taskId);
     const projectId = await projectOfTask(taskId);
-    if (!(await canViewProject(req, projectId))) throw new HttpError(404, 'Task not found.');
+    if (!(await canReadProject(req, projectId))) throw new HttpError(404, 'Task not found.');
     if (!(await seesWholePlan(req, projectId)) && !(await isMyTask(req.user!.id, taskId))) throw new HttpError(404, 'Task not found.');
     const { rows } = await db.query('SELECT * FROM milestone_updates WHERE task_id = $1 ORDER BY created_at DESC, id DESC', [taskId]);
     res.json(rows.map(mapMilestoneUpdate));
@@ -1183,6 +1325,9 @@ projectsRouter.get(
         ORDER BY t.end_date, p.code, t.sort`,
       [visibleTo, req.user!.id],
     );
+    // A secret project seen from outside shows when its milestones fall, and nothing of who holds them or how they go.
+    const outside = visibleTo === null ? new Set<number>() : await secretOutsideIds(visibleTo);
+    for (const r of rows) if (outside.has(r.project_id)) Object.assign(r, { owner_name: null, co_owners: null, responsible_dept: null, escalate_to: null, blocker: null, update_comment: null, assignee_id: null });
     res.json(
       rows.map((r) => ({
         id: r.id,
@@ -1307,7 +1452,7 @@ projectsRouter.get(
     const week = weekStart(date(req.query.week, 'Week'));
     // Same visibility as the portfolio: without view-all, only your own projects.
     const visibleTo = seesAllProjects(req) ? null : req.user!.id;
-    const scope = `AND ($2 IS NULL OR EXISTS (SELECT 1 FROM projects p WHERE p.id = u.project_id AND ${projectVisibleSql('p', '$2')}))`;
+    const scope = `AND ($2 IS NULL OR EXISTS (SELECT 1 FROM projects p WHERE p.id = u.project_id AND ${projectVisibleSql('p', '$2')} AND NOT ${secretOutsiderSql('p', '$2')}))`;
     const { rows } = await db.query(`SELECT u.* FROM status_updates u WHERE u.week_start = $1 ${scope}`, [week, visibleTo]);
     const ids = rows.map((r) => r.id);
     const notes = ids.length
