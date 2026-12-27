@@ -98,7 +98,6 @@ export interface ProjectDraft {
   /** The Risk Register. */
   risks: RiskEntry[];
   deliverables: string;
-  successMetric: string;
   successTarget: string;
   /** The project manager's own, higher target (optional); successTarget is the company's minimum. */
   pmTarget?: string;

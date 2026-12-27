@@ -36,7 +36,6 @@ export interface ProjectPreset {
   name: string;
   description?: string | null;
   objective?: string | null;
-  successMetric?: string | null;
   successTarget?: string | null;
   acceptanceCriteria?: string | null;
   /** Everything known about it, for the assistant to start from. */
@@ -63,7 +62,6 @@ export function presetFrom(it: { id: number; name: string; outcome: string | nul
     name: it.name,
     description: it.outcome,
     objective: it.outcome,
-    successMetric: it.outcomeKpi,
     successTarget: it.target,
     acceptanceCriteria: it.completionCriteria,
     context: lines.join('\n'),

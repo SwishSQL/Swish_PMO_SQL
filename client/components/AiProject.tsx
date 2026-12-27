@@ -47,7 +47,6 @@ const EMPTY: ProjectDraft = {
   resources: '',
   risks: [],
   deliverables: '',
-  successMetric: '',
   successTarget: '',
   pmTarget: '',
   plan: [],
@@ -87,7 +86,6 @@ export function AiProjectDialog({ onClose, onCreated, preset }: { onClose: () =>
           ...mine,
           name: preset.name,
           objective: preset.objective ?? '',
-          successMetric: preset.successMetric ?? '',
           successTarget: preset.successTarget ?? '',
           acceptanceCriteria: preset.acceptanceCriteria ?? '',
         }

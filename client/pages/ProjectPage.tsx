@@ -34,7 +34,7 @@ import { ProjectFiles } from '../components/ProjectFiles';
 import type { PlanState } from '../components/Gantt';
 import { TaskPanel } from '../components/TaskPanel';
 import { ConfirmDone } from '../components/ConfirmDone';
-import { RISK_PLAN_FIELD, STAGE_FIELDS } from '../../shared/stageRequirements';
+import { RISK_PLAN_FIELD, STAGE_FIELDS, SUCCESS_METRIC_FIELD } from '../../shared/stageRequirements';
 import { DepartmentsPicker } from '../components/DepartmentsPicker';
 import { DeleteProject } from '../components/DeleteProject';
 import { ReasonDialog } from '../components/ReasonDialog';
@@ -175,7 +175,7 @@ export function ProjectPage({ id, tab }: { id: number; tab: string }) {
   canOpenRef.current = (x: Task) => canGovern || !can('projects.edit_own') || isMine(x, me) || Boolean(x.systemKey);
   // Closing is decided by a PMO admin: others ask. Same rule as the server.
   const canClose = can('projects.approve_close');
-  const canWriteUpdate = canGovern && (can('updates.write') || can('projects.edit_all'));
+  const canWriteUpdate = canGovern && (can('updates.write') || can('projects.edit_all'));
   // Milestones and tasks waiting for approved dates (the closure documents milestone follows the plan's end).
   const datesToApprove = tasks.filter((x) => x.kind !== 'summary' && !x.systemKey && !x.baselineEnd && x.status !== 'cancelled').length;
   const approveDates = async () => {
@@ -1436,9 +1436,12 @@ function DetailsTab({
           <Field label={t('kpi_pm')} hint={t('kpi_pmHint')} className="kpi-target kpi-pm">
             <textarea className="textarea" rows={2} dir="auto" disabled={roGov} value={form.pmTarget} onChange={(e) => set('pmTarget', e.target.value)} />
           </Field>
-          <Field label={t('kpi_min')} className="span-2">
-            <textarea className="textarea" dir="auto" disabled={ro} value={form.successMetric} onChange={(e) => set('successMetric', e.target.value)} />
-          </Field>
+          {/* No longer asked of a new project: one that states them keeps them. */}
+          {!!p.successMetric && (
+            <Field label={t('kpi_min')} className="span-2">
+              <textarea className="textarea" dir="auto" disabled={ro} value={form.successMetric} onChange={(e) => set('successMetric', e.target.value)} />
+            </Field>
+          )}
           <label className="span-2 secret-field" data-on={form.secret}>
             <input type="checkbox" className="sr-only" disabled={roGov} checked={form.secret} onChange={(e) => setForm((f) => ({ ...f, secret: e.target.checked }))} />
             <span className="wp-switch" aria-hidden>
@@ -1712,7 +1715,7 @@ function ProjectBrief({ detail }: { detail: ProjectDetail }) {
     [label('deliverables'), p.deliverables],
     [label('successTarget'), p.successTarget],
     [label('pmTarget'), p.pmTarget],
-    [label('successMetric'), p.successMetric],
+    [SUCCESS_METRIC_FIELD[lang === 'ar' ? 'ar' : 'en'], p.successMetric],
     [label('acceptanceCriteria'), p.acceptanceCriteria],
     [label('stakeholders'), p.stakeholders],
   ];
