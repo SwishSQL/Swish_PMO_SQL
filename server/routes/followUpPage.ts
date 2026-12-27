@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import type { Request } from 'express';
 import { db } from '../db';
-import { HttpError, can, canManageAccounts, canViewProject, route } from '../auth';
+import { HttpError, can, canManageAccounts, canReadProject, route } from '../auth';
 import { logActivity } from '../service';
 import { notify } from '../notify';
 import { followUp, followUpRequests, loadSla, pendingRequests, saveSla } from '../requests';
@@ -98,7 +98,7 @@ followUpPageRouter.get(
   '/projects/:id/requests-waiting',
   route(async (req, res) => {
     const projectId = idParam(req.params.id);
-    if (!(await canViewProject(req, projectId))) throw new HttpError(404, 'Project not found.');
+    if (!(await canReadProject(req, projectId))) throw new HttpError(404, 'Project not found.');
     const sla = await loadSla(db);
     res.json({ sla, requests: (await pendingRequests(db)).filter((r) => r.projectId === projectId).map(({ route: _route, ...r }) => r) });
   }),

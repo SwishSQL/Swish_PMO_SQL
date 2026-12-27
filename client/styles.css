@@ -6331,3 +6331,115 @@ button.ps-tile:hover:not(:disabled) { background: var(--surface-2); }
 .se-other { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 16px; font-size: 12.5px; }
 .se-other a, .se-other button { padding: 0; border: 0; background: none; font: inherit; color: var(--accent); cursor: pointer; }
 .se-other button.muted { color: var(--ink-3); }
+
+/* The work plan of a new project: tasks and milestones, one row each. */
+.work-plan { display: grid; gap: 10px; }
+.wp-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 16px; }
+.wp-head > div { display: grid; gap: 2px; min-width: 0; flex: 1 1 320px; }
+.wp-head .muted { font-size: 12.5px; }
+.wp-secret, .secret-field { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px 6px 8px; border: 1px solid var(--line); border-radius: 999px; font-size: 13px; font-weight: 600; color: var(--ink-2); cursor: pointer; user-select: none; transition: border-color 0.2s ease, background 0.2s ease, color 0.2s ease; }
+.wp-secret[data-on='true'], .secret-field[data-on='true'] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.wp-secret:focus-within, .secret-field:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.wp-switch { display: flex; width: 32px; height: 18px; padding: 2px; border-radius: 999px; background: var(--surface-3); box-shadow: inset 0 0 0 1px var(--line-strong); transition: background 0.2s ease; flex: none; }
+.wp-switch i { width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / 0.3); transition: transform 0.2s ease; }
+[data-on='true'] > .wp-switch { background: var(--accent); box-shadow: none; }
+[data-on='true'] > .wp-switch i { transform: translateX(14px); }
+[dir='rtl'] [data-on='true'] > .wp-switch i { transform: translateX(-14px); }
+.wp-secret-note, .secret-note { display: flex; align-items: flex-start; gap: 8px; margin: 0; padding: 10px 14px; border-radius: var(--r-md); background: var(--accent-soft); color: var(--ink-2); font-size: 13px; }
+.wp-secret-note svg, .secret-note svg { flex: none; margin-top: 1px; color: var(--accent); }
+.secret-note { margin: 0 0 12px; }
+.wp-rows { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.wp-row { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 10px; padding: 10px 12px 12px; border: 1px solid var(--line); border-inline-start: 3px solid var(--accent); border-radius: var(--r-md); background: var(--surface-2); }
+.wp-row[data-kind='milestone'] { border-inline-start-color: var(--warn); }
+.wp-row[data-bad] { border-color: var(--bad); border-inline-start-color: var(--bad); }
+.wp-kind { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 9px; background: var(--surface); color: var(--accent); box-shadow: inset 0 0 0 1px var(--line); }
+.wp-row[data-kind='milestone'] .wp-kind { color: var(--warn); }
+.wp-body { display: grid; gap: 8px; min-width: 0; }
+.wp-line { display: flex; align-items: center; gap: 8px; }
+.wp-no { flex: none; min-width: 58px; font-size: 12px; font-weight: 600; color: var(--ink-3); }
+.wp-name { flex: 1 1 auto; min-width: 0; font-weight: 600; }
+.wp-fields { display: grid; grid-template-columns: 104px minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.25fr); gap: 8px 10px; align-items: end; }
+.wp-row[data-kind='milestone'] .wp-fields { grid-template-columns: minmax(0, 220px); }
+.wp-fields .field { margin: 0; min-width: 0; }
+.wp-fields .field > span:first-child { font-size: 11.5px; color: var(--ink-3); }
+.wp-dur-box { display: flex; align-items: center; gap: 6px; }
+.wp-dur-box .input { width: 58px; text-align: center; }
+.wp-dur-box em { font-style: normal; font-size: 12px; color: var(--ink-3); }
+.wp-fixed { align-items: center; grid-template-columns: 30px minmax(0, 1fr) auto; padding-block: 8px; background: transparent; border-style: dashed; border-inline-start-style: solid; }
+.wp-fixed-body { display: grid; gap: 1px; min-width: 0; }
+.wp-fixed-body .muted { font-size: 12px; }
+.wp-fixed-date { font-weight: 600; font-size: 13px; color: var(--ink-2); white-space: nowrap; }
+.wp-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.wp-sum { margin-inline-start: auto; font-size: 12.5px; }
+.wp-cal { margin: 0; font-size: 12px; }
+@media (max-width: 640px) {
+  .wp-fields { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .wp-row[data-kind='task'] .wp-who { grid-column: 1 / -1; }
+  .wp-no { display: none; }
+}
+
+/* KPI targets: what the company requires beside what the project manager aims for. */
+.kpi-head { display: grid; gap: 2px; }
+.kpi-head .muted { font-size: 12.5px; }
+.kpi-target .textarea { min-height: 62px; }
+.kpi-company .textarea { border-inline-start: 3px solid var(--accent); }
+.kpi-pm .textarea { border-inline-start: 3px solid var(--ok); }
+.secret-field { justify-self: start; border-radius: var(--r-md); padding: 10px 14px; font-weight: 400; }
+.secret-field > span:last-child { display: grid; gap: 1px; }
+.secret-field strong { font-size: 13.5px; }
+.secret-field .hint { color: var(--ink-3); }
+.secret-field:has(input:disabled) { cursor: default; opacity: 0.75; }
+.flag-chip.secret-tag { display: inline-flex; align-items: center; gap: 4px; background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+
+/* Who signs the closure of a project off, and what each has said. */
+.signoff { display: grid; gap: 10px; margin: 0 0 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); }
+.signoff[data-empty] { border-style: dashed; }
+.signoff[data-turn] { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.signoff-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.signoff-head > div { display: grid; gap: 1px; flex: 1 1 240px; min-width: 0; }
+.signoff-head .muted { font-size: 12.5px; }
+.signoff-icon { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; background: var(--accent-soft); color: var(--accent); flex: none; }
+.signoff-actions { display: inline-flex; gap: 6px; }
+.signoff-people { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.signoff-people li { display: inline-flex; align-items: center; gap: 7px; padding: 4px 10px 4px 4px; border-radius: 999px; background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--line); font-size: 13px; }
+[dir='rtl'] .signoff-people li { padding: 4px 4px 4px 10px; }
+.signoff-name { font-weight: 600; }
+.signoff-state { display: inline-flex; align-items: center; gap: 3px; font-size: 12px; color: var(--ink-3); }
+.signoff-people li[data-state='signed'] { box-shadow: inset 0 0 0 1px var(--ok); }
+.signoff-people li[data-state='signed'] .signoff-state { color: var(--ok); }
+.signoff-people li[data-state='rejected'] { box-shadow: inset 0 0 0 1px var(--bad); }
+.signoff-people li[data-state='rejected'] .signoff-state { color: var(--bad); }
+.signoff-pick { margin-bottom: 12px; min-height: 34px; }
+.signoff-add { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.signoff-add .select { flex: 1 1 220px; }
+.closure-signs { font-size: 12.5px; color: var(--warn); }
+.closure-signs[data-done] { color: var(--ok); }
+.closure-waits { display: block; margin-top: 2px; font-weight: 600; }
+
+/* What a person is on one project: one role or several, each a chip switched on or off. */
+.role-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.role-chips button { display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--surface); color: var(--ink-2); font: inherit; font-size: 12.5px; line-height: 1.4; cursor: pointer; transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease; }
+.role-chips button:hover { border-color: var(--accent); color: var(--ink); }
+.role-chips button[aria-pressed='true'] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.role-chips button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.role-tags { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.role-tag { padding: 3px 10px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 12.5px; font-weight: 600; }
+.stake-list li { grid-template-columns: auto minmax(0, 1fr) auto; }
+.stake-list li .role-chips { grid-column: 2 / -1; }
+.stake-note { margin: 0; font-size: 12.5px; color: var(--ink-3); }
+.team-key ul { grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
+.team-marks { display: inline-flex; flex-wrap: wrap; gap: 6px; margin-inline-start: 8px; vertical-align: middle; }
+.team-mark { padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+.team-mark.is-me { background: var(--surface-3); color: var(--ink-2); }
+.team-mark.is-key { background: var(--accent-soft); color: var(--accent); }
+.team-table tr[data-me] { background: color-mix(in srgb, var(--accent-soft) 45%, transparent); }
+.team-add { display: grid; gap: 10px; border-top: 1px solid var(--line); }
+.team-add-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+/* Who signs the closure off, switched on among the key stakeholders (the form of a new project). */
+.signoff-toggle { display: flex; flex-wrap: wrap; gap: 8px; }
+.signoff-toggle button { display: inline-flex; align-items: center; gap: 8px; padding: 5px 12px 5px 5px; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--surface); color: var(--ink-2); font: inherit; font-size: 13.5px; cursor: pointer; transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease; }
+[dir='rtl'] .signoff-toggle button { padding: 5px 5px 5px 12px; }
+.signoff-toggle button:hover { border-color: var(--accent); }
+.signoff-toggle button[aria-pressed='true'] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.signoff-toggle button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.signoff-nokey { margin: 0; padding: 10px 12px; border: 1px dashed var(--line-strong); border-radius: var(--r-md); color: var(--ink-3); font-size: 13px; }

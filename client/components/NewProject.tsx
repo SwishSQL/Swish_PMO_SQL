@@ -4,8 +4,8 @@ import type { Initiative, Priority, ProjectDetail, ProjectDraftData, SavedProjec
 import { PRIORITIES } from '../../shared/types';
 import { addDays } from '../../shared/dates';
 import { PROJECT_PHASES } from '../../shared/phases';
-import { STAGE_FIELDS, hasBeneficiaries, missingForCreation, riskEntries } from '../../shared/stageRequirements';
-import type { RiskEntry, StageFieldKey } from '../../shared/stageRequirements';
+import { STAGE_FIELDS, hasBeneficiaries, missingForCreation, riskEntries, splitPlan } from '../../shared/stageRequirements';
+import type { PlanRow, RiskEntry, StageFieldKey } from '../../shared/stageRequirements';
 import { api } from '../api';
 import { useApp, useLoad, useToast } from '../lib/app';
 import { useT } from '../lib/i18n';
@@ -16,15 +16,17 @@ import { Dialog, Field } from './ui';
 import { DateInput } from './DateInput';
 import { SponsorSelect } from './SponsorSelect';
 import { DepartmentsPicker } from './DepartmentsPicker';
-import { StakeholderPicker, stakeholderNames, stakeholdersFrom } from './StakeholderPicker';
+import { StakeholderPicker, asStakeholder, stakeholderNames, stakeholdersFrom } from './StakeholderPicker';
+import { SignoffPick } from './ClosureSignoff';
 import { RiskRegister } from './RiskRegister';
+import { WorkPlan } from './WorkPlan';
 import { RunningDepartment } from './RunningDepartment';
 import { LearnMore } from './Tour';
 import { SearchSelect } from './SearchSelect';
 
 // A project is created in six slides: who and when, then one slide per lifecycle stage with what that stage must
-// state. A slide opens the next only when it is complete; the server checks the same rules. Milestones are planned
-// afterwards, in the project's Plan tab.
+// state. A slide opens the next only when it is complete; the server checks the same rules. Execution carries the
+// work plan (tasks and milestones); Monitoring & Control the company's target and the project manager's own.
 
 /** What a project started from a plan project begins with: its name, its link, and what the workbook says. */
 export interface ProjectPreset {
@@ -180,13 +182,20 @@ function NewProjectForm({
   );
   // Key stakeholders: people picked with what each is, and names with no account (an older draft).
   const [stake, setStake] = useState<{ team: Stakeholder[]; names: string[] }>(() => {
-    const written = stakeholdersFrom(kept?.stage.stakeholders ?? '', meta.users, kept?.team ?? []);
-    return kept?.team?.length ? { team: kept.team, names: written.names } : written;
+    const had = (kept?.team ?? []).map(asStakeholder);
+    const written = stakeholdersFrom(kept?.stage.stakeholders ?? '', meta.users, had);
+    return had.length ? { team: had, names: written.names } : written;
   });
+  // Who signs the closure off: some of the key stakeholders picked above, and nobody else.
+  const [signers, setSigners] = useState<number[]>(() => kept?.signoff ?? []);
+  const signoff = signers.filter((id) => stake.team.some((m) => m.userId === id));
   // An older draft states a risk management strategy instead: it starts the register, so nothing typed is lost.
   const [risks, setRisks] = useState<RiskEntry[]>(() =>
     kept?.risks?.length ? kept.risks : kept?.stage.riskPlan?.trim() ? [{ title: kept.stage.riskPlan.trim().slice(0, 240), level: 'medium', action: '' }] : [],
   );
+  // The work plan, and whether the project is a secret one (only its general timeline is shared outside it).
+  const [plan, setPlan] = useState<PlanRow[]>(() => kept?.plan ?? []);
+  const [secret, setSecret] = useState(kept?.secret ?? false);
   const stakeholders = stakeholderNames(stake.team, stake.names, (userId) => meta.users.find((u) => u.id === userId)?.name);
 
   const draftData: ProjectDraftData = {
@@ -196,6 +205,9 @@ function NewProjectForm({
     stage: { ...stage, stakeholders },
     team: stake.team,
     risks,
+    plan,
+    secret,
+    signoff,
     initiativeId: picked?.initiativeId ?? null,
     programId: program?.id ?? null,
     step,
@@ -222,6 +234,9 @@ function NewProjectForm({
     stakeholders,
     team: stake.team,
     risks: riskEntries(risks),
+    ...splitPlan(plan, form.startDate, form.endDate, secret),
+    secret,
+    signoff,
     phases: [...PROJECT_PHASES],
     ...(picked ? { initiativeId: picked.initiativeId } : {}),
     ...(program ? { programId: program.id } : {}),
@@ -262,7 +277,7 @@ function NewProjectForm({
         onClose();
       }}
       unsaved={{ dirty: draft.dirty && !busy, label: form.name.trim() || t('newProject'), save: draft.save, discard: draft.discard }}
-      width={760}
+      width={800}
       footer={
         <>
           <LearnMore page="newproject" />
@@ -418,8 +433,14 @@ function NewProjectForm({
               <p className="muted span-2" style={{ margin: 0, fontSize: 13 }}>
                 {t(`stageHint_${STAGE_KEY[phase]}` as never)}
               </p>
+              {phase === 'Monitoring & Control' && (
+                <div className="span-2 kpi-head">
+                  <strong>{t('kpi_targets')}</strong>
+                  <span className="muted">{t('kpi_targetsHint')}</span>
+                </div>
+              )}
               {STAGE_FIELDS[phase].map((f) => {
-                const label = `${lang === 'ar' ? f.ar : f.en} *`;
+                const label = `${lang === 'ar' ? f.ar : f.en}${f.optional ? '' : ' *'}`;
                 const hint = lang === 'ar' ? f.hintAr : f.hintEn;
                 // Not a <label>: it holds several controls of its own.
                 if (f.key === 'stakeholders')
@@ -429,6 +450,13 @@ function NewProjectForm({
                       <em className="hint">{hint}</em>
                       <StakeholderPicker team={stake.team} names={stake.names} managerId={form.managerId} onChange={(team, names) => setStake({ team, names })} />
                     </div>
+                  );
+                // The two targets sit side by side: what the company requires, and what the project manager aims for.
+                if (f.key === 'successTarget' || f.key === 'pmTarget')
+                  return (
+                    <Field key={f.key} label={label} hint={hint} className={`kpi-target kpi-${f.key === 'pmTarget' ? 'pm' : 'company'}`}>
+                      <textarea className="textarea" rows={2} dir="auto" maxLength={2000} value={stage[f.key]} onChange={(e) => setStage({ ...stage, [f.key]: e.target.value })} />
+                    </Field>
                   );
                 return (
                   <Field key={f.key} label={label} hint={hint} className={f.number ? undefined : 'span-2'}>
@@ -443,6 +471,12 @@ function NewProjectForm({
               {phase === 'Planning' && (
                 <div className="span-2">
                   <RiskRegister risks={risks} onChange={setRisks} />
+                </div>
+              )}
+              {phase === 'Closure' && <SignoffPick people={stake.team.map((m) => m.userId)} value={signoff} onChange={setSigners} />}
+              {phase === 'Execution' && (
+                <div className="span-2">
+                  <WorkPlan rows={plan} onChange={setPlan} secret={secret} onSecret={setSecret} startDate={form.startDate} endDate={form.endDate} departmentId={form.departmentId} />
                 </div>
               )}
             </div>

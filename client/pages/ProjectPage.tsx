@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { DEFAULT_TEAM_ROLE, PROJECT_ROLES, READ_ONLY_TEAM_ROLE, TASK_ONLY_ROLES, TEAM_ROLES } from '../../shared/types';
+import { PROJECT_ROLES, READ_ONLY_TEAM_ROLE, accessRoleOf } from '../../shared/types';
+import { RoleChips, RoleTags } from '../components/RoleChips';
 import { teamRoleLabel } from '../lib/format';
 import { AllDoneDialog, ClosureDocsPanel, openMilestonesOf } from '../components/ClosureDocs';
-import { CaretRight, FileXls, PencilSimple, Plus, Trash, Archive, WarningCircle, CalendarCheck, Eye, ListChecks, UsersThree } from '@phosphor-icons/react';
+import { ClosureSignoff } from '../components/ClosureSignoff';
+import { Lightbulb, SealCheck, LockKey, CaretRight, FileXls, PencilSimple, Plus, Trash, Archive, WarningCircle, CalendarCheck, Eye, ListChecks, UsersThree } from '@phosphor-icons/react';
 import type {
   Health,
   Level,
@@ -201,7 +203,9 @@ export function ProjectPage({ id, tab }: { id: number; tab: string }) {
   // A team member (does not run the project, does not oversee the portfolio) works from the plan, meetings, risks,
   // team and details. The weekly report, change requests and the log are the manager's and the PMO's.
   const memberView = !canGovern && !can('projects.view_all') && !can('projects.edit_all');
-  const tabs = memberView ? TABS.filter((k) => k !== 'updates' && k !== 'changes' && k !== 'activity') : TABS;
+  // A secret project seen from outside: its timeline, and nothing else.
+  const restricted = Boolean(data.restricted);
+  const tabs = restricted ? TABS.filter((k) => k === 'plan') : memberView ? TABS.filter((k) => k !== 'updates' && k !== 'changes' && k !== 'activity') : TABS;
   const currentTab = (tabs as readonly string[]).includes(tab) ? tab : 'plan';
 
   const patchProject = async (body: Record<string, unknown>) => {
@@ -315,8 +319,8 @@ export function ProjectPage({ id, tab }: { id: number; tab: string }) {
     const siblings = ordered.filter((x) => (x.parentId ?? null) === (selected.parentId ?? null));
     const i = siblings.findIndex((x) => x.id === selected.id);
     const prev = siblings[i - 1];
-    // Only into what may hold it: a task into a milestone, a milestone or a phase into a phase.
-    const fits = selected.kind === 'task' ? prev?.kind === 'milestone' : prev?.kind === 'summary';
+    // Only into what may hold it: a task into a milestone or a phase, a milestone or a phase into a phase.
+    const fits = selected.kind === 'task' ? prev?.kind === 'milestone' || prev?.kind === 'summary' : prev?.kind === 'summary';
     if (prev && fits) patchTask(selected.id, { parentId: prev.id });
     else toast(t(selected.kind === 'task' ? 'taskNeedsMilestone' : 'milestoneNeedsPhase'), 'bad');
   };
@@ -352,6 +356,11 @@ export function ProjectPage({ id, tab }: { id: number; tab: string }) {
         <span className="code" style={{ marginInlineStart: 4 }}>
           {project.code}
         </span>
+        {project.secret && (
+          <span className="flag-chip secret-tag" title={t('secretFieldHint')}>
+            <LockKey size={12} weight="fill" aria-hidden /> {t('secretTag')}
+          </span>
+        )}
       </nav>
 
       <header className="project-head">
@@ -386,6 +395,13 @@ export function ProjectPage({ id, tab }: { id: number; tab: string }) {
         <AiPmBar detail={data} canGovern={canGovern} onChanged={reload} />
         <DependsBar detail={data} />
         <ClosureBar detail={data} canGovern={canGovern} canClose={canClose} onChanged={reload} />
+        {!restricted && <ClosureSignoff detail={data} canGovern={canGovern} onChanged={reload} />}
+        {restricted && (
+          <p className="secret-note" role="note">
+            <LockKey size={16} weight="duotone" aria-hidden />
+            <span>{t('secretRestricted')}</span>
+          </p>
+        )}
         {allDone && <AllDoneDialog canClose={canClose} onClose={() => setAllDone(false)} />}
 
         <div className="facts">
@@ -683,9 +699,14 @@ function ClosureBar({ detail, canGovern, canClose, onChanged }: { detail: Projec
   const pending = c?.status === 'pending';
   // Closing waits for every milestone: the server refuses it as well.
   const openMilestones = openMilestonesOf(detail);
+  // The people named to sign the closure off: none named, no closing; someone else named, a request that waits for them.
+  const signers = detail.project.signoff;
+  const others = signers.filter((u) => u !== meta.me.id);
+  const direct = canClose && others.length === 0;
+  const waitingSign = pending && c ? c.signoffs.filter((x) => signers.includes(x.userId) && x.decision !== 'approve') : [];
   const askRef = useLatest(() => {
-    if (closed || pending || openMilestones > 0) return;
-    if (canClose) setAsking('close');
+    if (closed || pending || openMilestones > 0 || !signers.length) return;
+    if (direct) setAsking('close');
     else if (canGovern) setAsking('request');
   });
   useEffect(() => {
@@ -721,10 +742,11 @@ function ClosureBar({ detail, canGovern, canClose, onChanged }: { detail: Projec
     if ((asking === 'request' || asking === 'close') && reportFile && checklistFile && !busy) void sendRef.current();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reportFile, checklistFile]);
-  const canAsk = canGovern && !canClose && !closed && !pending && openMilestones === 0;
+  const canAsk = canGovern && !direct && !closed && !pending && openMilestones === 0;
   const showRejected = !pending && !closed && c?.status === 'rejected';
   const showApproved = closed && c?.status === 'approved';
-  const canFinish = canClose && !closed && !pending && openMilestones === 0;
+  const canFinish = direct && !closed && !pending && openMilestones === 0;
+  const noSigners = signers.length ? undefined : t('so_needFirst');
   const canReopen = canClose && closed;
   const waiting = canGovern && !closed && !pending && openMilestones > 0;
   if (!waiting && !pending && !canAsk && !showRejected && !showApproved && !canFinish && !canReopen) return null;
@@ -736,11 +758,12 @@ function ClosureBar({ detail, canGovern, canClose, onChanged }: { detail: Projec
           {showRejected && c && t('closureRejected', { date: c.decidedAt ? fmtDateTime(c.decidedAt, lang) : '' })}
           {showApproved && c && t('closureApproved', { by: c.decidedByName ?? '', date: c.decidedAt ? fmtDateTime(c.decidedAt, lang) : '' })}
           {waiting && t('closureWaitMilestones', { n: openMilestones })}
-          {!c && canAsk && t('closureHint')}
-          {canFinish && !showRejected && t('closureDirectHint')}
+          {!c && canAsk && (noSigners ?? t('closureHint'))}
+          {canFinish && !showRejected && (noSigners ?? t('closureDirectHint'))}
           {canReopen && !showApproved && t('closureClosed')}
           {c?.note && pending && <em> {'⁨'}{c.note}{'⁩'}</em>}
           {c?.decisionNote && !pending && <em> {'⁨'}{c.decisionNote}{'⁩'}</em>}
+          {pending && waitingSign.length > 0 && <strong className="closure-waits">{t('so_waitingFor', { names: waitingSign.map((x) => x.name).join(lang === 'ar' ? '، ' : ', ') })}</strong>}
           {c && (pending || showApproved) && (c.deliveryUrl || c.deliveryFileName || c.reportFileName) && (
             <>
               {' '}
@@ -749,12 +772,12 @@ function ClosureBar({ detail, canGovern, canClose, onChanged }: { detail: Projec
           )}
         </span>
         {canAsk && (
-          <button className="btn btn-sm" onClick={() => setAsking('request')}>
+          <button className="btn btn-sm" disabled={!signers.length} title={noSigners} onClick={() => setAsking('request')}>
             {t('closureRequest')}
           </button>
         )}
         {canFinish && (
-          <button className="btn btn-sm btn-primary" onClick={() => setAsking('close')}>
+          <button className="btn btn-sm btn-primary" disabled={!signers.length} title={noSigners} onClick={() => setAsking('close')}>
             {t('closureCloseNow')}
           </button>
         )}
@@ -763,9 +786,9 @@ function ClosureBar({ detail, canGovern, canClose, onChanged }: { detail: Projec
             {t('closureReopen')}
           </button>
         )}
-        {pending && canClose && c && c.requestedBy !== meta.me.id && openMilestones === 0 && (
+        {pending && canClose && c && (c.requestedBy !== meta.me.id || others.length > 0) && openMilestones === 0 && (
           <>
-            <button className="btn btn-sm btn-primary" onClick={() => setAsking('approve')}>
+            <button className="btn btn-sm btn-primary" disabled={waitingSign.length > 0} title={waitingSign.length ? t('so_waitingFor', { names: waitingSign.map((x) => x.name).join(', ') }) : undefined} onClick={() => setAsking('approve')}>
               {t('closureApprove')}
             </button>
             <button className="btn btn-sm" onClick={() => setAsking('reject')}>
@@ -1106,31 +1129,34 @@ function RisksTab({ projectId, risks, canEdit, onChange }: { projectId: number; 
 
 function TeamTab({ detail, canEdit, onSaved }: { detail: ProjectDetail; canEdit: boolean; onSaved: (d: ProjectDetail) => void }) {
   const { t, lang } = useT();
-  const { meta, user, can } = useApp();
+  const { meta, user } = useApp();
   const toast = useToast();
-  // The role as it is offered: a team member, a task assignee or FYI. A role given before these three stays as it is.
-  const roleOf = (role: string) => (role === 'Member' ? 'Task assignee' : (TEAM_ROLES as readonly string[]).includes(role) && role !== 'Project manager' ? role : DEFAULT_TEAM_ROLE);
-  // The manager first, then the team members, the task assignees and those kept informed, by name within each.
-  const inOrder = (list: ProjectDetail['members'], managerId = detail.project.managerId) => {
-    const rank = (m: ProjectDetail['members'][number]) => (m.userId === managerId ? -1 : (TEAM_ROLES as readonly string[]).indexOf(roleOf(m.role)));
+  const managerId = detail.project.managerId;
+  // The key stakeholders the project names are on its team for as long as it names them.
+  const isKey = (uid: number) => detail.project.keyStakeholders.includes(uid);
+  // The manager first, then by the first role each holds, by name within each.
+  const inOrder = (list: ProjectDetail['members'], manager = managerId) => {
+    const rank = (m: ProjectDetail['members'][number]) => (m.userId === manager ? -1 : Math.max(0, (PROJECT_ROLES as readonly string[]).indexOf(m.roles[0] ?? '')));
     const name = (m: ProjectDetail['members'][number]) => user(m.userId)?.name ?? '';
-    return [...list].sort((a, b) => rank(a) - rank(b) || name(a).localeCompare(name(b)) || a.userId - b.userId);
+    return [...list].sort((x, y) => rank(x) - rank(y) || name(x).localeCompare(name(y)) || x.userId - y.userId);
   };
-  // The rows stay where they are while the team is edited (a row does not jump when its role changes, and a person
+  // The rows stay where they are while the team is edited (a row does not jump when its roles change, and a person
   // added goes last); saving puts them in order again.
   const [members, setMembers] = useState(() => inOrder(detail.members));
   const [adding, setAdding] = useState<number | ''>('');
-  // What the person being added will be on this project: chosen here, whatever their role in the company.
-  const [addingAs, setAddingAs] = useState<string>(DEFAULT_TEAM_ROLE);
+  // What the person being added will be on this project: chosen here, one role or several, before they are added.
+  const [addingAs, setAddingAs] = useState<string[]>([]);
   // Who is on the team and as what, whatever the order of the rows.
-  const asSaved = (list: ProjectDetail['members']) => JSON.stringify(list.map((m) => [m.userId, m.role] as const).sort((a, b) => a[0] - b[0]));
+  const asSaved = (list: ProjectDetail['members']) => JSON.stringify(list.map((m) => [m.userId, m.roles.join('|')] as const).sort((x, y) => x[0] - y[0]));
   const dirty = asSaved(members) !== asSaved(detail.members);
   const roleKey = [
-    { role: 'Team member', icon: UsersThree, help: t('tm_help_member') },
-    { role: 'Task assignee', icon: ListChecks, help: t('tm_help_assignee') },
-    { role: 'FYI', icon: Eye, help: t('tm_help_fyi') },
+    { role: 'Team member', icon: UsersThree },
+    { role: 'Subject matter expert', icon: Lightbulb },
+    { role: 'Stakeholder', icon: Eye },
+    { role: 'Reviewer', icon: SealCheck },
+    { role: 'Task owner', icon: ListChecks },
   ] as const;
-  // Theirs as owner or co-owner: what the server counts when it says who sees and works on the project.
+  // Theirs as owner or co-owner: what the server counts when it says who works on the project.
   const taskCount = (uid: number) => {
     const who = user(uid);
     return detail.tasks.filter((x) => x.kind !== 'summary' && x.status !== 'cancelled' && (x.assigneeId === uid || (who && isMine(x, who)))).length;
@@ -1138,8 +1164,8 @@ function TeamTab({ detail, canEdit, onSaved }: { detail: ProjectDetail; canEdit:
 
   const save = async () => {
     try {
-      // Each row is sent as it is shown: the manager as the manager, everyone else in a role that can be picked.
-      const sent = members.map((m) => ({ userId: m.userId, role: m.userId === detail.project.managerId ? 'Project manager' : roleOf(m.role) }));
+      // The manager is sent as the manager; everyone else with the roles shown on their row.
+      const sent = members.map((m) => (m.userId === managerId ? { userId: m.userId, role: 'Project manager' } : { userId: m.userId, roles: m.roles }));
       const saved = await api.put<ProjectDetail>(`/api/projects/${detail.project.id}/members`, { members: sent });
       onSaved(saved);
       setMembers(inOrder(saved.members, saved.project.managerId));
@@ -1162,7 +1188,7 @@ function TeamTab({ detail, canEdit, onSaved }: { detail: ProjectDetail; canEdit:
               <k.icon size={18} aria-hidden />
               <span>
                 <strong>{teamRoleLabel(k.role, lang)}</strong>
-                <small>{k.help}</small>
+                <small>{t(`role_help_${k.role}` as never)}</small>
               </span>
             </li>
           ))}
@@ -1179,108 +1205,105 @@ function TeamTab({ detail, canEdit, onSaved }: { detail: ProjectDetail; canEdit:
             </tr>
           </thead>
           <tbody>
-            {members.map((m, i) => (
-              <tr key={m.userId}>
-                <td>
-                  <Person user={user(m.userId)} size="lg" />
-                </td>
-                <td>
-                  {canEdit && m.userId !== detail.project.managerId ? (
-                    <select
-                      className="select team-role-select"
-                      value={roleOf(m.role)}
-                      aria-label={t('tm_addAs')}
-                      onChange={(e) => setMembers(members.map((x, j) => (j === i ? { ...x, role: e.target.value } : x)))}
-                    >
-                      {[...PROJECT_ROLES, ...(PROJECT_ROLES as readonly string[]).includes(roleOf(m.role)) ? [] : [roleOf(m.role)]].map((r) => (
-                        <option key={r} value={r}>
-                          {teamRoleLabel(r, lang)}
-                        </option>
+            {members.map((m, i) => {
+              const manager = m.userId === managerId;
+              const informed = !manager && accessRoleOf(m.roles) === READ_ONLY_TEAM_ROLE;
+              return (
+                <tr key={m.userId} data-me={m.userId === meta.me.id || undefined}>
+                  <td>
+                    <Person user={user(m.userId)} size="lg" />
+                    <span className="team-marks">
+                      {m.userId === meta.me.id && <span className="team-mark is-me">{t('tm_you')}</span>}
+                      {isKey(m.userId) && !manager && <span className="team-mark is-key">{t('tm_keyStakeholder')}</span>}
+                    </span>
+                  </td>
+                  <td>
+                    {manager ? (
+                      <span className="team-role" data-role="manager">
+                        {teamRoleLabel('Project manager', lang)}
+                      </span>
+                    ) : canEdit ? (
+                      <RoleChips keepOne label={`${t('tm_addAs')}: ${user(m.userId)?.name ?? ''}`} value={m.roles} onChange={(roles) => setMembers(members.map((x, j) => (j === i ? { ...x, roles } : x)))} />
+                    ) : (
+                      <RoleTags roles={m.roles} />
+                    )}
+                    {manager ? <span className="team-note">{t('tm_help_manager')}</span> : informed && taskCount(m.userId) === 0 && <span className="team-note">{t('tm_readOnly')}</span>}
+                  </td>
+                  <td className="num ink-2" data-label={t('plan')}>
+                    {taskCount(m.userId)}
+                    {taskCount(m.userId) === 0 && !manager && !informed && <span className="team-note">{t('teamNoWork')}</span>}
+                  </td>
+                  <td style={{ textAlign: 'end' }}>
+                    {canEdit &&
+                      !manager &&
+                      (isKey(m.userId) ? (
+                        <span className="team-note" title={t('tm_keyStays')}>
+                          {t('tm_keyStaysShort')}
+                        </span>
+                      ) : (
+                        <button className="btn btn-ghost btn-sm" onClick={() => setMembers(members.filter((_, j) => j !== i))}>
+                          {t('remove')}
+                        </button>
                       ))}
-                    </select>
-                  ) : (
-                    <span className="team-role" data-role={m.userId === detail.project.managerId ? 'manager' : undefined}>
-                      {teamRoleLabel(m.userId === detail.project.managerId ? 'Project manager' : roleOf(m.role), lang)}
-                    </span>
-                  )}
-                  {m.userId === detail.project.managerId ? (
-                    <span className="team-note">{t('tm_help_manager')}</span>
-                  ) : (
-                    roleOf(m.role) === READ_ONLY_TEAM_ROLE && taskCount(m.userId) === 0 && <span className="team-note">{t('tm_readOnly')}</span>
-                  )}
-                </td>
-                <td className="num ink-2" data-label={t('plan')}>
-                  {taskCount(m.userId)}
-                  {/* Nothing given to them: a task assignee does not see the project until a task is theirs. */}
-                  {taskCount(m.userId) === 0 && m.userId !== detail.project.managerId && roleOf(m.role) !== READ_ONLY_TEAM_ROLE && (
-                    <span className={TASK_ONLY_ROLES.includes(m.role) ? 'team-note is-warn' : 'team-note'}>
-                      {TASK_ONLY_ROLES.includes(m.role) ? t('teamNoWorkHidden') : t('teamNoWork')}
-                    </span>
-                  )}
-                </td>
-                <td style={{ textAlign: 'end' }}>
-                  {canEdit && m.userId !== detail.project.managerId && (
-                    <button className="btn btn-ghost btn-sm" onClick={() => setMembers(members.filter((_, j) => j !== i))}>
-                      {t('remove')}
-                    </button>
-                  )}
-                </td>
-              </tr>
-            ))}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
       {canEdit && (
-        <div className="panel-body" style={{ display: 'flex', gap: 8, flexWrap: 'wrap', borderTop: '1px solid var(--line)' }}>
-          <SearchSelect people className="select" style={{ maxWidth: 280 }} value={adding} aria-label={t('addMember')} onChange={(e) => setAdding(e.target.value ? Number(e.target.value) : '')}>
-            <option value="">{t('addMember')}</option>
-            {(() => {
-              const free = meta.users.filter((u) => u.active && !members.some((m) => m.userId === u.id));
-              const own = free.filter((u) => u.departmentId === detail.project.departmentId);
-              const rest = free.filter((u) => u.departmentId !== detail.project.departmentId);
-              return (
-                <>
-                  <optgroup label={own.length ? t('op_yourDept') : `${t('op_yourDept')} · ${t('tm_noneLeft')}`}>
-                    {own.map((u) => (
-                      <option key={u.id} value={u.id}>
-                        {u.name}
-                      </option>
-                    ))}
-                  </optgroup>
-                  <optgroup label={t('tm_otherDepts')}>
-                    {rest.map((u) => (
-                      <option key={u.id} value={u.id}>
-                        {u.name}
-                        {u.departmentId ? ` · ${meta.departments.find((d) => d.id === u.departmentId)?.name ?? ''}` : ''}
-                      </option>
-                    ))}
-                  </optgroup>
-                </>
-              );
-            })()}
-          </SearchSelect>
-          <select className="select" style={{ width: 'auto', minWidth: 170 }} value={addingAs} aria-label={t('tm_addAs')} title={t('tm_addAs')} onChange={(e) => setAddingAs(e.target.value)}>
-            {PROJECT_ROLES.map((r) => (
-              <option key={r} value={r}>
-                {teamRoleLabel(r, lang)}
-              </option>
-            ))}
-          </select>
-          <button
-            className="btn"
-            disabled={!adding}
-            onClick={() => {
-              if (adding) setMembers([...members, { userId: adding, role: addingAs }]);
-              setAdding('');
-              setAddingAs(DEFAULT_TEAM_ROLE);
-            }}
-          >
-            {t('add')}
-          </button>
-          <span className="hint" style={{ alignSelf: 'center' }}>{t('tm_crossHint')}</span>
-          <button className="btn btn-primary" style={{ marginInlineStart: 'auto' }} disabled={!dirty} onClick={save}>
-            {t('save')}
-          </button>
+        <div className="panel-body team-add">
+          <div className="team-add-row">
+            <SearchSelect people className="select" style={{ maxWidth: 280 }} value={adding} aria-label={t('addMember')} onChange={(e) => setAdding(e.target.value ? Number(e.target.value) : '')}>
+              <option value="">{t('addMember')}</option>
+              {(() => {
+                const free = meta.users.filter((u) => u.active && !members.some((m) => m.userId === u.id));
+                const own = free.filter((u) => u.departmentId === detail.project.departmentId);
+                const rest = free.filter((u) => u.departmentId !== detail.project.departmentId);
+                return (
+                  <>
+                    <optgroup label={own.length ? t('op_yourDept') : `${t('op_yourDept')} · ${t('tm_noneLeft')}`}>
+                      {own.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup label={t('tm_otherDepts')}>
+                      {rest.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.name}
+                          {u.departmentId ? ` · ${meta.departments.find((d) => d.id === u.departmentId)?.name ?? ''}` : ''}
+                        </option>
+                      ))}
+                    </optgroup>
+                  </>
+                );
+              })()}
+            </SearchSelect>
+            <RoleChips label={t('tm_addAs')} value={addingAs} onChange={setAddingAs} />
+            <button
+              className="btn"
+              disabled={!adding || !addingAs.length}
+              title={adding && !addingAs.length ? t('tm_pickRole') : undefined}
+              onClick={() => {
+                if (adding && addingAs.length) setMembers([...members, { userId: adding, role: accessRoleOf(addingAs), roles: addingAs }]);
+                setAdding('');
+                setAddingAs([]);
+              }}
+            >
+              {t('add')}
+            </button>
+          </div>
+          <div className="team-add-row">
+            <span className="hint">
+              {adding && !addingAs.length ? t('tm_pickRole') : t('tm_crossHint')}
+            </span>
+            <button className="btn btn-primary" style={{ marginInlineStart: 'auto' }} disabled={!dirty} onClick={save}>
+              {t('save')}
+            </button>
+          </div>
         </div>
       )}
     </div>
@@ -1312,6 +1335,8 @@ function DetailsTab({
     ownerName: p.managerName ?? '',
     successMetric: p.successMetric ?? '',
     successTarget: p.successTarget ?? '',
+    pmTarget: p.pmTarget ?? '',
+    secret: Boolean(p.secret),
     problemStatement: p.problemStatement ?? '',
     stakeholders: p.stakeholders ?? '',
     businessCase: p.businessCase ?? '',
@@ -1401,12 +1426,30 @@ function DetailsTab({
           <Field label={t('gateLabel')}>
             <input className="input" disabled value={p.gate ?? '-'} readOnly />
           </Field>
-          <Field label={t('successMetric')} className="span-2">
-            <textarea className="textarea" disabled={ro} value={form.successMetric} onChange={(e) => set('successMetric', e.target.value)} />
+          <div className="span-2 kpi-head">
+            <strong>{t('kpi_targets')}</strong>
+            <span className="muted">{t('kpi_targetsHint')}</span>
+          </div>
+          <Field label={t('kpi_company')} hint={t('kpi_companyPmo')} className="kpi-target kpi-company">
+            <textarea className="textarea" rows={2} dir="auto" disabled={ro || !meta.permissions.includes('projects.edit_all')} value={form.successTarget} onChange={(e) => set('successTarget', e.target.value)} />
           </Field>
-          <Field label={t('successTarget')} className="span-2">
-            <textarea className="textarea" disabled={ro} value={form.successTarget} onChange={(e) => set('successTarget', e.target.value)} />
+          <Field label={t('kpi_pm')} hint={t('kpi_pmHint')} className="kpi-target kpi-pm">
+            <textarea className="textarea" rows={2} dir="auto" disabled={roGov} value={form.pmTarget} onChange={(e) => set('pmTarget', e.target.value)} />
           </Field>
+          <Field label={t('kpi_min')} className="span-2">
+            <textarea className="textarea" dir="auto" disabled={ro} value={form.successMetric} onChange={(e) => set('successMetric', e.target.value)} />
+          </Field>
+          <label className="span-2 secret-field" data-on={form.secret}>
+            <input type="checkbox" className="sr-only" disabled={roGov} checked={form.secret} onChange={(e) => setForm((f) => ({ ...f, secret: e.target.checked }))} />
+            <span className="wp-switch" aria-hidden>
+              <i />
+            </span>
+            <LockKey size={16} weight={form.secret ? 'fill' : 'regular'} aria-hidden />
+            <span>
+              <strong>{t('secretField')}</strong>
+              <em className="hint">{t('secretFieldHint')}</em>
+            </span>
+          </label>
           <Field label={t('objective')} className="span-2" hint={locked ? t('cr_lockedField') : undefined}>
             <textarea className="textarea" disabled={ro || locked} value={form.objective} onChange={(e) => set('objective', e.target.value)} />
           </Field>
@@ -1579,6 +1622,10 @@ function ActivityTab({ detail }: { detail: ProjectDetail }) {
     switch (a.action) {
       case 'project.created':
         return lang === 'ar' ? 'أنشأ المشروع' : 'created the project';
+      case 'closure.signoff':
+        return (lang === 'ar' ? (d.decision === 'reject' ? 'أعاد طلب الإغلاق دون اعتماد' : 'اعتمد إغلاق المشروع') : d.decision === 'reject' ? 'sent the closure back without signing it off' : 'signed the closure off') + (d.note ? `: ${d.note}` : '');
+      case 'closure.signers':
+        return lang === 'ar' ? `حدّد من يعتمد إغلاق المشروع (${(d.userIds ?? []).length})` : `named who signs the closure off (${(d.userIds ?? []).length})`;
       case 'project.updated': {
         // Health and stage changes read as before → after; the rest as a field list.
         const parts: string[] = [];
@@ -1663,8 +1710,9 @@ function ProjectBrief({ detail }: { detail: ProjectDetail }) {
     [label('problemStatement'), p.problemStatement],
     [label('scope'), p.scope],
     [label('deliverables'), p.deliverables],
-    [label('successMetric'), p.successMetric],
     [label('successTarget'), p.successTarget],
+    [label('pmTarget'), p.pmTarget],
+    [label('successMetric'), p.successMetric],
     [label('acceptanceCriteria'), p.acceptanceCriteria],
     [label('stakeholders'), p.stakeholders],
   ];

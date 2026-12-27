@@ -4,10 +4,12 @@ import { db } from '../db';
 import type { Queryable } from '../db';
 import { HttpError, route } from '../auth';
 import { idParam, oneOf, optDate, optInt, optStr, str } from '../validate';
-import { PRIORITIES } from '../../shared/types';
+import { PRIORITIES, stakeholderRoles } from '../../shared/types';
 import type { ProjectDraftData, SavedProjectDraft } from '../../shared/types';
 import { PROJECT_PHASES } from '../../shared/phases';
 import { RISK_LEVELS, STAGE_FIELD_KEYS } from '../../shared/stageRequirements';
+
+const isoOrBlank = (v: unknown) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : '');
 
 // The New project form, kept half filled. A draft is not a project: it has no code, counts nowhere, holds no plan
 // project and tells nobody. It belongs to the person who wrote it, and only they see it. Whether they may create the
@@ -32,7 +34,8 @@ function readDraft(b: any): ProjectDraftData {
     allDepartments: b.allDepartments === true,
     team: list('team', 200).flatMap((m: any) => {
       const userId = optInt(m?.userId, 'Stakeholder');
-      return userId === null ? [] : [{ userId, role: m?.role === 'FYI' ? ('FYI' as const) : ('Task assignee' as const) }];
+      const roles = stakeholderRoles(m);
+      return userId === null ? [] : [{ userId, roles: roles.length ? roles : ['Stakeholder'] }];
     }),
     risks: list('risks', 100).map((r: any) => ({
       title: optStr(r?.title, 'Risk description', 240) ?? '',
@@ -47,6 +50,16 @@ function readDraft(b: any): ProjectDraftData {
     startDate: optDate(b.startDate, 'Start date') ?? '',
     endDate: optDate(b.endDate, 'End date') ?? '',
     stage: Object.fromEntries(STAGE_FIELD_KEYS.map((k) => [k, optStr(b.stage?.[k], k, 4000) ?? ''])),
+    // The work plan as far as it was typed: a line may still lack its name or its dates.
+    plan: list('plan', 400).map((r: any) => ({
+      kind: r?.kind === 'milestone' ? ('milestone' as const) : ('task' as const),
+      name: optStr(r?.name, 'Name', 200) ?? '',
+      startDate: isoOrBlank(r?.startDate),
+      endDate: isoOrBlank(r?.endDate),
+      assigneeId: optInt(r?.assigneeId, 'Assignee'),
+    })),
+    secret: b.secret === true,
+    signoff: [...new Set(list('signoff', 30).map((x) => optInt(x, 'Person')).filter((x): x is number => x !== null))],
     initiativeId: optInt(b.initiativeId, 'Plan project'),
     programId: optInt(b.programId, 'Program'),
     step: optInt(b.step, 'Step', 0, PROJECT_PHASES.length) ?? 0,

@@ -115,7 +115,8 @@ projectRequestsRouter.post(
     const managerId = Number(b.managerId) || r.requested_by;
     await assertCanOwn(managerId, r.requested_by);
     // A request made before the Risk Register and the beneficiary departments is approved as it was asked.
-    assertComplete(b, !Array.isArray(b.risks));
+    // One made before the work plan was asked for, likewise.
+    assertComplete(b, !Array.isArray(b.risks), !Array.isArray(b.tasks));
     const projectId = await createProject({
       b,
       name,

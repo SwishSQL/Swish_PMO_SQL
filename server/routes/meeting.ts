@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { db } from '../db';
-import { HttpError, can, canEditProject, canViewProject, route } from '../auth';
+import { HttpError, can, canEditProject, canReadProject, route } from '../auth';
 import { aiEnabled, askModel, STR, text } from '../ai';
 import { mapNote, mapUpdate } from '../mappers';
 import { logActivity, refreshStatus } from '../service';
@@ -116,7 +116,7 @@ meetingRouter.get(
   '/projects/:id/meeting',
   route(async (req, res) => {
     const id = idParam(req.params.id);
-    if (!(await canViewProject(req, id))) throw new HttpError(404, 'Project not found.');
+    if (!(await canReadProject(req, id))) throw new HttpError(404, 'Project not found.');
     const week = weekStart(typeof req.query.week === 'string' ? date(req.query.week, 'Week') : todayIso());
     res.json({ ...(await brief(id, week)), canNote: await canNote(req, id) });
   }),
@@ -175,7 +175,7 @@ meetingRouter.post(
   '/projects/:id/meeting-summary',
   route(async (req, res) => {
     const id = idParam(req.params.id);
-    if (!(await canViewProject(req, id))) throw new HttpError(404, 'Project not found.');
+    if (!(await canReadProject(req, id))) throw new HttpError(404, 'Project not found.');
     if (!aiEnabled()) throw new HttpError(503, 'The assistant is not switched on.');
     const week = weekStart(date(req.body?.week, 'Week'));
     const { rows: p } = await db.query('SELECT code, name, stage, health, progress, CONVERT(CHAR(10), end_date, 23) AS end_date FROM projects WHERE id = $1', [id]);

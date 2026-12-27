@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { db } from '../db';
-import { HttpError, can, canEditProject, canGovernProject, canViewProject, route } from '../auth';
+import { HttpError, can, canEditProject, canGovernProject, canReadProject, route } from '../auth';
 import { logActivity } from '../service';
 import { notify } from '../notify';
 import { idParam, oneOf, optDate, optStr, str } from '../validate';
@@ -21,7 +21,7 @@ changesRouter.get(
   '/projects/:id/changes',
   route(async (req, res) => {
     const id = idParam(req.params.id);
-    if (!(await canViewProject(req, id))) throw new HttpError(404, 'Project not found.');
+    if (!(await canReadProject(req, id))) throw new HttpError(404, 'Project not found.');
     const { rows } = await db.query(`${CHANGE_SELECT} WHERE c.project_id = $1 ORDER BY c.seq DESC`, [id]);
     res.json(rows.map(mapChange));
   }),
@@ -42,7 +42,7 @@ changesRouter.post(
   '/projects/:id/changes',
   route(async (req, res) => {
     const projectId = idParam(req.params.id);
-    if (!(await canViewProject(req, projectId))) throw new HttpError(404, 'Project not found.');
+    if (!(await canReadProject(req, projectId))) throw new HttpError(404, 'Project not found.');
     if (!(await canEditProject(req, projectId))) throw new HttpError(403, 'Only the project team and the PMO can ask for a change to this project.');
     const b = req.body ?? {};
     const description = str(b.description, 'Request description', 4000).trim();

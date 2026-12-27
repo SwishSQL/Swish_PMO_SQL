@@ -679,6 +679,11 @@ export function Portfolio({ path = [] }: { path?: string[] }) {
                           {p.code} {deptName(d, lang)}
                         </span>
                         <strong>{projectName(p, lang)}</strong>
+                        {p.secret && (
+                          <span className="flag-chip secret-tag" title={t('secretFieldHint')}>
+                            {t('secretTag')}
+                          </span>
+                        )}
                         {(p.blockedBy?.length ?? 0) > 0 && (
                           <span className="flag-chip warn" title={t('dep_blockedBy', { codes: p.blockedBy!.map((b) => b.code).join(', ') })}>
                             {t('dep_blocked')}

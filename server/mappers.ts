@@ -80,6 +80,7 @@ export function mapClosure(r: any): ClosureRequest {
     deliveryFileName: r.delivery_file_name ?? null,
     reportFileName: r.report_file_name ?? null,
     checklistFileName: r.checklist_file_name ?? null,
+    signoffs: [],
   };
 }
 
@@ -120,6 +121,9 @@ export function mapProject(r: any): Project {
     departmentIds: [],
     deliverables: r.deliverables ?? null,
     acceptanceCriteria: r.acceptance_criteria ?? null,
+    pmTarget: null, keyStakeholders: [],
+    signoff: [],
+    secret: Boolean(r.secret),
     sponsor: r.sponsor ?? null,
     quarterId: r.quarter_id ?? null,
     priority: r.priority,

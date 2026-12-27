@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { signerSql } from '../projectExtras';
 import { db } from '../db';
 import { can, canGovernProject, canManageAccounts, route } from '../auth';
 import { ladder } from '../escalation';
@@ -67,6 +68,17 @@ actionsRouter.get(
         [me],
       );
       for (const c of cl) out.push({ key: `close:${c.id}`, kind: 'closure', projectId: c.project_id, projectCode: c.code, title: c.name });
+    }
+    // Closures that wait for my sign-off (I am named for the project, and have not signed this request).
+    {
+      const { rows: sg } = await db.query(
+        `SELECT c.id, c.project_id, p.code, p.name FROM closure_requests c JOIN projects p ON p.id = c.project_id
+          WHERE c.status = 'pending' AND ${signerSql('p', '$1')}
+            AND NOT EXISTS (SELECT 1 FROM activity a WHERE a.project_id = c.project_id AND a.user_id = $1 AND a.action = 'closure.signoff'
+                             AND JSON_VALUE(a.detail, '$.requestId') = CAST(c.id AS NVARCHAR(20)))`,
+        [me],
+      );
+      for (const c of sg) if (!out.some((o) => o.key === `close:${c.id}`)) out.push({ key: `sign:${c.id}`, kind: 'closure', projectId: c.project_id, projectCode: c.code, title: c.name });
     }
 
     // My own milestones (owner or co-owner) due within 3 working days, or already late: a reminder before the date.

@@ -155,7 +155,7 @@ function layout(
 
 /** Emails that ask for a decision or remind: a deadline move to approve, a change request, a project to close, the weekly update owed. */
 export function eventEmail(
-  kind: 'deadline.pending' | 'closure.requested' | 'reminder.weekly' | 'change.pending',
+  kind: 'deadline.pending' | 'closure.requested' | 'closure.signoff' | 'reminder.weekly' | 'change.pending',
   p: { who: string; by: string; project: string; code: string; name: string; from: string; to: string; reason: string; note: string; codes: string; delivery: string; url: string },
 ): { subject: string; text: string; html: string } {
   const first = p.who.split(/\s+/)[0] || p.who;
@@ -185,6 +185,20 @@ export function eventEmail(
         tone: 'decision',
         rows: [['Change', p.name], ['Project', proj], ['Request', p.codes], ['Reason', p.reason], ['Asked by', p.by]],
         label: 'Review the change',
+      },
+    );
+  }
+  if (kind === 'closure.signoff') {
+    return layout(
+      first,
+      `${p.by} asks to close the project ${proj}, and you are named to sign its closure off.${p.note ? ` Note: ${p.note}.` : ''}${p.delivery ? ` Closure documents: ${p.delivery}` : ''} It waits for your sign-off.`,
+      p.url,
+      'SWiSH PMO: a project closure waits for your sign-off',
+      {
+        title: 'A project closure waits for your sign-off',
+        tone: 'decision',
+        rows: [['Project', proj], ['Note', p.note], ['Closure documents', p.delivery], ['Asked by', p.by]],
+        label: 'Sign off in SWiSH PMO',
       },
     );
   }

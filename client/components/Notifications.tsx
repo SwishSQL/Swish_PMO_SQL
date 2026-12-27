@@ -243,6 +243,12 @@ export function text(n: Notification, t: T, lang: 'en' | 'ar'): string {
       return t(d.decision === 'approve' ? 'n_changeApproved' : 'n_changeRejected', { by: d.by, code: raw.code ?? '', name });
     case 'closure.requested':
       return t('n_closureRequested', { by: d.by, name });
+    case 'project.closed':
+      return t('n_projectClosed', { name });
+    case 'closure.signoff':
+      return t('n_closureSignoff', { by: d.by, name });
+    case 'closure.signed':
+      return t('n_closureSigned', { name });
     case 'closure.decided':
       return t(d.decision === 'approve' ? 'n_closureApproved' : 'n_closureRejected', { by: d.by, name });
     case 'reminder.daily': {

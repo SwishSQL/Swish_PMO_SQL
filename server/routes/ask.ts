@@ -7,7 +7,7 @@ import type { PortfolioSnapshot } from '../ask';
 import { orgContext } from './staff';
 import { spend } from './ai';
 import { listProjects } from '../service';
-import { projectVisibleSql, taskVisibleSql } from '../visibility';
+import { projectVisibleSql, secretOutsiderSql, taskVisibleSql } from '../visibility';
 import { todayIso } from '../../shared/dates';
 
 export const askRouter = Router();
@@ -62,7 +62,7 @@ export async function portfolioSnapshot(visibleTo: number | null): Promise<Portf
        SELECT s.project_id, CONVERT(CHAR(10), s.week_start, 23) AS [week], s.blockers, s.accomplishments,
               ROW_NUMBER() OVER (PARTITION BY s.project_id ORDER BY s.week_start DESC) AS rn
          FROM status_updates s JOIN projects p ON p.id = s.project_id
-        WHERE ${projectVisibleSql('p', '$1')}) x WHERE x.rn = 1`,
+        WHERE ${projectVisibleSql('p', '$1')} AND NOT ${secretOutsiderSql('p', '$1')}) x WHERE x.rn = 1`,
       [visibleTo],
     ),
   ]);

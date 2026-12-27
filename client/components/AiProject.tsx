@@ -11,13 +11,15 @@ import { confirmLeave } from '../lib/unsaved';
 import { STAGE_KEY } from '../lib/projectPeople';
 import { Dialog, Field } from './ui';
 import { PROJECT_PHASES } from '../../shared/phases';
-import { STAGE_FIELDS, STAGE_FIELD_KEYS, hasBeneficiaries, missingForCreation, riskEntries } from '../../shared/stageRequirements';
+import { STAGE_FIELDS, STAGE_FIELD_KEYS, hasBeneficiaries, missingForCreation, riskEntries, splitPlan } from '../../shared/stageRequirements';
 import { DateInput } from './DateInput';
 import type { ProjectPreset } from './NewProject';
 import { SponsorSelect } from './SponsorSelect';
 import { DepartmentsPicker } from './DepartmentsPicker';
 import { StakeholderPicker, stakeholderNames, stakeholdersFrom } from './StakeholderPicker';
 import { RiskRegister } from './RiskRegister';
+import { WorkPlan } from './WorkPlan';
+import { SignoffPick } from './ClosureSignoff';
 import { RunningDepartment } from './RunningDepartment';
 import { SearchSelect } from './SearchSelect';
 
@@ -47,6 +49,9 @@ const EMPTY: ProjectDraft = {
   deliverables: '',
   successMetric: '',
   successTarget: '',
+  pmTarget: '',
+  plan: [],
+  secret: false,
   acceptanceCriteria: '',
   startDate: '',
   endDate: '',
@@ -91,6 +96,9 @@ export function AiProjectDialog({ onClose, onCreated, preset }: { onClose: () =>
   // Key stakeholders: people picked with what each is, and names with no account.
   const [stake, setStake] = useState<{ team: Stakeholder[]; names: string[] }>({ team: [], names: [] });
   const stakeholders = stakeholderNames(stake.team, stake.names, nameOf);
+  // Who signs the closure off: some of the key stakeholders picked, and nobody else.
+  const [signers, setSigners] = useState<number[]>([]);
+  const signoff = signers.filter((id) => stake.team.some((m) => m.userId === id));
   // An earlier copy kept on this device is the form's to offer back: this is not to write over it.
   const [heldCopy] = useState(() => !!readBackup(meta.me.id));
   const [assumptions, setAssumptions] = useState<string[]>([]);
@@ -114,7 +122,10 @@ export function AiProjectDialog({ onClose, onCreated, preset }: { onClose: () =>
       description: '',
       startDate: draft.startDate,
       endDate: draft.endDate,
-      stage: { ...Object.fromEntries(STAGE_FIELD_KEYS.map((k) => [k, draft[k]])), stakeholders },
+      stage: { ...Object.fromEntries(STAGE_FIELD_KEYS.map((k) => [k, draft[k] ?? ''])), stakeholders },
+      plan: draft.plan ?? [],
+      secret: !!draft.secret,
+      signoff,
       initiativeId: preset?.initiativeId ?? null,
       programId: null,
       step: 0,
@@ -156,7 +167,8 @@ export function AiProjectDialog({ onClose, onCreated, preset }: { onClose: () =>
       const a = await api.post<DraftAnswer>('/api/ai/project-draft', { messages, draft: { ...draft, stakeholders } });
       // What was filled in for them stays unless the assistant was told otherwise; the department follows the manager.
       const ownerId = planOnly ? meta.me.id : a.draft.ownerId || draft.ownerId;
-      setDraft({ ...a.draft, ownerId, departmentId: ownerId === draft.ownerId && draft.departmentId ? draft.departmentId : deptFor(ownerId) });
+      // The work plan, the secret mark and the project manager's own target are the person's: the assistant leaves them.
+      setDraft((d) => ({ ...a.draft, plan: d.plan, secret: d.secret, pmTarget: d.pmTarget, ownerId, departmentId: ownerId === draft.ownerId && draft.departmentId ? draft.departmentId : deptFor(ownerId) }));
       setStake((had) => stakeholdersFrom(a.draft.stakeholders, meta.users, had.team));
       setAssumptions(a.assumptions);
       if (a.reply || a.questions.length) setTurns((tt) => [...tt, { role: 'assistant', content: a.reply || t('aiNeedMore'), questions: a.questions }]);
@@ -179,7 +191,8 @@ export function AiProjectDialog({ onClose, onCreated, preset }: { onClose: () =>
   const datesOk = Boolean(draft.startDate && draft.endDate && draft.endDate >= draft.startDate);
   // What a complete project still lacks, by the same rules as the server, so nothing is missed even if the
   // assistant forgets to ask; Create opens only when nothing is.
-  const stageMissing = missingForCreation({ ...draft, stakeholders }, lang === 'ar' ? 'ar' : 'en');
+  const planned = splitPlan(draft.plan, draft.startDate, draft.endDate, !!draft.secret);
+  const stageMissing = missingForCreation({ ...draft, ...planned, stakeholders, signoff }, lang === 'ar' ? 'ar' : 'en');
   const stillNeeded = [
     !draft.name.trim() && t('name'),
     !draft.ownerId && t('manager'),
@@ -202,6 +215,9 @@ export function AiProjectDialog({ onClose, onCreated, preset }: { onClose: () =>
       const draftId = await later.stop();
       const detail = await api.post<ProjectDetail>('/api/projects', {
         ...draft,
+        ...planned,
+        secret: !!draft.secret,
+        signoff,
         stakeholders,
         team: stake.team,
         risks: riskEntries(draft.risks),
@@ -407,7 +423,7 @@ export function AiProjectDialog({ onClose, onCreated, preset }: { onClose: () =>
               <div key={phase} className="span-2" style={{ display: 'grid', gap: 10 }}>
                 <strong style={{ fontSize: 13 }}>{t(`stage_${STAGE_KEY[phase]}` as never)}</strong>
                 {STAGE_FIELDS[phase].map((f) => {
-                  const label = `${lang === 'ar' ? f.ar : f.en} *`;
+                  const label = `${lang === 'ar' ? f.ar : f.en}${f.optional ? '' : ' *'}`;
                   // Not a <label>: it holds several controls of its own.
                   if (f.key === 'stakeholders')
                     return (
@@ -419,14 +435,18 @@ export function AiProjectDialog({ onClose, onCreated, preset }: { onClose: () =>
                   return (
                     <Field key={f.key} label={label}>
                       {f.number ? (
-                        <input className="input num" inputMode="decimal" value={draft[f.key]} onChange={(e) => set(f.key, e.target.value)} />
+                        <input className="input num" inputMode="decimal" value={draft[f.key] ?? ''} onChange={(e) => set(f.key, e.target.value)} />
                       ) : (
-                        <textarea className="input" rows={2} dir="auto" value={draft[f.key]} onChange={(e) => set(f.key, e.target.value)} />
+                        <textarea className="input" rows={2} dir="auto" value={draft[f.key] ?? ''} onChange={(e) => set(f.key, e.target.value)} />
                       )}
                     </Field>
                   );
                 })}
                 {phase === 'Planning' && <RiskRegister risks={draft.risks} onChange={(risks) => set('risks', risks)} />}
+                {phase === 'Closure' && <SignoffPick people={stake.team.map((m) => m.userId)} value={signoff} onChange={setSigners} />}
+                {phase === 'Execution' && (
+                  <WorkPlan rows={draft.plan ?? []} onChange={(plan) => set('plan', plan)} secret={!!draft.secret} onSecret={(v) => set('secret', v)} startDate={draft.startDate} endDate={draft.endDate} departmentId={draft.departmentId} />
+                )}
               </div>
             ))}
           </div>

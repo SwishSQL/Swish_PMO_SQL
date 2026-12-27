@@ -1,3 +1,5 @@
+import { secretSql, signerSql } from './projectExtras';
+
 // Who sees what, as SQL. One place, so a project's team, its manager and its department head can never be
 // counted differently in two lists.
 
@@ -33,12 +35,21 @@ export function teamRoleOf(stored: string): string {
 
 /**
  * A project is visible to $param when it is null (sees everything), or the person manages it, heads its department,
- * has a task or milestone in it (owner or co-owner), is on its team as a team member or FYI, or belongs to (or heads)
- * a department that receives its outcome. A task assignee with nothing given to them does not see it yet: no
- * confusion.
+ * has a task or milestone in it (owner or co-owner), is on its team in any role, or belongs to (or heads) a
+ * department that receives its outcome, or is named to sign its closure off. Everyone added to a project sees it,
+ * a task owner with no task yet included.
  */
 export function projectVisibleSql(p: string, param: string): string {
-  return `(${teamSql(p, param, "'Task assignee', 'Member'")} OR ${beneficiarySql(p, param)})`;
+  return `(${teamSql(p, param, "''")} OR ${beneficiarySql(p, param)} OR ${signerSql(p, param)})`;
+}
+
+/**
+ * A secret project is seen from outside by $param: they may open it (their department receives its outcome, or they
+ * are on it for information) but neither work on it nor sign it off, so only its general timeline is theirs to see.
+ * Never true when $param is null (sees everything).
+ */
+export function secretOutsiderSql(p: string, param: string): string {
+  return `(${param} IS NOT NULL AND ${secretSql(p)} AND NOT ${projectWorkSql(p, param)} AND NOT ${signerSql(p, param)})`;
 }
 
 /** The person belongs to, or heads, a department the project is for: they are kept informed, and change nothing. */
