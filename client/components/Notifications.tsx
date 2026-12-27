@@ -209,7 +209,7 @@ type T = ReturnType<typeof useT>['t'];
 export function text(n: Notification, t: T, lang: 'en' | 'ar'): string {
   const raw: Record<string, any> = n.data ?? {};
   // Names are mostly English inside Arabic sentences: isolating each keeps it whole, in its own direction.
-  const iso = (s: unknown) => `⁨${s ?? ''}⁩`;
+  const iso = (s: unknown) => `\u2068${s ?? ''}\u2069`;
   const d: Record<string, any> = { ...raw, by: iso(raw.by), to: iso(raw.to), reason: iso(raw.reason), project: iso(raw.project) };
   const name = iso(`"${raw.name ?? ''}"`);
   switch (n.kind) {

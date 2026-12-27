@@ -761,8 +761,8 @@ function ClosureBar({ detail, canGovern, canClose, onChanged }: { detail: Projec
           {!c && canAsk && (noSigners ?? t('closureHint'))}
           {canFinish && !showRejected && (noSigners ?? t('closureDirectHint'))}
           {canReopen && !showApproved && t('closureClosed')}
-          {c?.note && pending && <em> {'⁨'}{c.note}{'⁩'}</em>}
-          {c?.decisionNote && !pending && <em> {'⁨'}{c.decisionNote}{'⁩'}</em>}
+          {c?.note && pending && <em> {'\u2068'}{c.note}{'\u2069'}</em>}
+          {c?.decisionNote && !pending && <em> {'\u2068'}{c.decisionNote}{'\u2069'}</em>}
           {pending && waitingSign.length > 0 && <strong className="closure-waits">{t('so_waitingFor', { names: waitingSign.map((x) => x.name).join(lang === 'ar' ? '، ' : ', ') })}</strong>}
           {c && (pending || showApproved) && (c.deliveryUrl || c.deliveryFileName || c.reportFileName) && (
             <>
