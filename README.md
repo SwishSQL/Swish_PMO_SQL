@@ -747,7 +747,8 @@ the log stay out, on the page and in every list, export and answer.
 **KPI targets.** Two levels. The *company target* is the minimum the project is measured against
 (`projects.success_target`); once the project exists only the PMO changes it. The *project manager target* is their
 own, higher one: optional, reaching it is an extra, missing it is not a failure once the company target is met.
-Under them comes *Minimum KPIs for project success* (`projects.success_metric`).
+*Minimum KPIs for project success* (`projects.success_metric`) is no longer asked of a new project: the two targets
+say it. A project that states them keeps them, in Details and in its brief.
 
 **The project team.** Every key stakeholder with an account is on the project team: picked in the form with their
 roles, or added by the server when named in Details later (as a stakeholder), and there for as long as the project

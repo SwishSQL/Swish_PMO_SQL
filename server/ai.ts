@@ -77,7 +77,7 @@ const SCHEMA = {
     draft: {
       type: 'object',
       additionalProperties: false,
-      required: ['name', 'departmentIds', 'allDepartments', 'ownerId', 'sponsor', 'priority', 'objective', 'scope', 'problemStatement', 'stakeholders', 'businessCase', 'budget', 'resources', 'risks', 'deliverables', 'successMetric', 'successTarget', 'acceptanceCriteria', 'startDate', 'endDate', 'phases'],
+      required: ['name', 'departmentIds', 'allDepartments', 'ownerId', 'sponsor', 'priority', 'objective', 'scope', 'problemStatement', 'stakeholders', 'businessCase', 'budget', 'resources', 'risks', 'deliverables', 'successTarget', 'acceptanceCriteria', 'startDate', 'endDate', 'phases'],
       properties: {
         name: STR,
         departmentIds: { type: 'array', items: { type: 'integer' } },
@@ -102,7 +102,6 @@ const SCHEMA = {
           },
         },
         deliverables: STR,
-        successMetric: STR,
         successTarget: STR,
         acceptanceCriteria: STR,
         startDate: STR,
@@ -124,7 +123,7 @@ YOUR JOB IS A COMPLETE PROJECT. The system refuses to create a project until all
 2. Initiation: objective (the goal), problemStatement, scope (high-level), stakeholders (key stakeholders), businessCase
 3. Planning: budget (estimate in KWD, a number; "0" if none), resources (resource allocation), risks (the Risk Register: at least one risk, each with a title that describes it, a level and the action required)
 4. Execution: deliverables (key deliverables)
-5. Monitoring & Control: successTarget (the company's target: the minimum the project must reach, as a rate or a figure), successMetric (the minimum KPIs for the project to be a success)
+5. Monitoring & Control: successTarget (the company's target: the minimum the project must reach, as a rate or a figure)
 6. Closure: acceptanceCriteria (acceptance criteria and who signs off)
 Milestones are not part of starting a project: they are planned afterwards, in the project's Plan tab. Never ask for them and never propose them; if the person brings them up, say where they are added.
 Never invent any of these. Fill in only what the person said (or what a pasted plan says). For everything still missing, ASK: put each missing item as one short, specific question in "questions", most important first (name, departments, dates, objective, sponsor, priority), at most 4 per turn, so the person is not flooded; ask the rest next turn. Make questions easy to answer: name the departments when asking who receives the outcome, and ask for a risk as its description, level (Low, Medium or High) and action. Do not ask again about something the person has answered or said to leave empty. When the person says "you decide", "suggest", "I don't know" or similar about an item, then propose it yourself and list that in assumptions. When nothing is missing, "questions" is empty and the reply says the draft is complete and can be created.
@@ -133,7 +132,7 @@ Fields:
 - name: the project's name in English (as given, or translated).
 - departmentIds: the departments that will receive the outcome, ids from the departments list (match names loosely, Arabic or English); one or several. allDepartments: true, with departmentIds empty, only when the person says it is for all departments or the whole company. Otherwise keep the current draft's. The department that runs the project is the project manager's and is filled in for them: never ask about it.
 - ownerId: the project manager, an id from the people list, when the person names someone (match names loosely, Arabic or English spelling). Otherwise keep the one in the current draft: whoever creates the project manages it unless they name someone else, so do not ask who will. 0 only when the draft has none. Never guess a project manager.
-- sponsor, objective, scope and the stage fields (problemStatement, stakeholders, businessCase, budget, resources, risks, deliverables, successMetric, successTarget, acceptanceCriteria): only what the person said (or a pasted plan says), shortened if long. stakeholders: people's names separated by commas; whether each is given tasks or only kept informed is chosen on the screen. risks: never invent a risk, its level or its action; a risk whose action was not said has an empty action (ask for it), and level is medium until said. Never invent a budget, a sponsor, a stakeholder, a KPI or a person. Leave empty and ask when unknown, stage by stage, in the order of the stages.
+- sponsor, objective, scope and the stage fields (problemStatement, stakeholders, businessCase, budget, resources, risks, deliverables, successTarget, acceptanceCriteria): only what the person said (or a pasted plan says), shortened if long. stakeholders: people's names separated by commas; whether each is given tasks or only kept informed is chosen on the screen. risks: never invent a risk, its level or its action; a risk whose action was not said has an empty action (ask for it), and level is medium until said. Never invent a budget, a sponsor, a stakeholder, a KPI or a person. Leave empty and ask when unknown, stage by stage, in the order of the stages.
 - priority: critical, high, medium or low as the person says or clearly implies; medium until then, and ask once if it was never mentioned.
 - startDate and endDate: ISO YYYY-MM-DD. Resolve phrases like "end of next month" from today's date. If the person gives none, leave them empty and ask, unless they ask you to propose.
 - phases: always all five, in their fixed order (the project lifecycle): Initiation, Planning, Execution, Monitoring & Control, Closure.
@@ -216,7 +215,6 @@ export function cleanDraft(raw: any, ctx: Context): Draft {
     resources: text(raw?.resources, 2000),
     risks,
     deliverables: text(raw?.deliverables, 2000),
-    successMetric: text(raw?.successMetric, 2000),
     successTarget: text(raw?.successTarget, 2000),
     acceptanceCriteria: text(raw?.acceptanceCriteria, 2000),
     startDate: start,

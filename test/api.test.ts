@@ -248,7 +248,7 @@ function completeProject(body: any): any {
   const out = { ...body };
   const noMilestones = out.noMilestones === true; // the test of "a milestone in a stage is optional"
   delete out.noMilestones;
-  for (const [k, v] of Object.entries({ sponsor: 'Test Sponsor', objective: 'Deliver the agreed change', problemStatement: 'The current way is slow', scope: 'In: the pilot stores', stakeholders: 'Operations, Finance', businessCase: 'Saves time and cost', budget: '0', resources: 'The project team', riskPlan: 'Weekly risk review', deliverables: 'The working solution', successMetric: 'Adoption rate', successTarget: '90% of stores', acceptanceCriteria: 'Signed off by the sponsor' }))
+  for (const [k, v] of Object.entries({ sponsor: 'Test Sponsor', objective: 'Deliver the agreed change', problemStatement: 'The current way is slow', scope: 'In: the pilot stores', stakeholders: 'Operations, Finance', businessCase: 'Saves time and cost', budget: '0', resources: 'The project team', riskPlan: 'Weekly risk review', deliverables: 'The working solution', successTarget: '90% of stores', acceptanceCriteria: 'Signed off by the sponsor' }))
     if (out[k] === undefined || out[k] === '') out[k] = v;
   if (!out.allDepartments && !out.departmentIds?.length) out.departmentIds = [ids.quiet];
   if (!out.risks?.length) out.risks = [{ title: 'Supplier delay', level: 'medium', action: 'Review weekly' }];
@@ -3314,10 +3314,16 @@ test('a secret project shows the departments it is for its timeline, and nothing
 
 test('the company target is the minimum the project is measured against; the project manager sets their own, higher one', async () => {
   const base = { name: 'Two targets', departmentId: ids.deptA, managerId: ids.pm, startDate: sun, endDate: addDays(sun, 30) };
-  const bare = await owner('POST', '/api/projects', { ...base, complete: false, sponsor: 'S', objective: 'obj', problemStatement: 'prb', scope: 'scp', stakeholders: 'stk', businessCase: 'bus', budget: '0', resources: 'res', deliverables: 'del', successMetric: 'Sales', acceptanceCriteria: 'acc', departmentIds: [ids.quiet], risks: [{ title: 'Late', level: 'low', action: 'Watch' }], tasks: [{ name: 'Work', startDate: sun, endDate: sun }] });
+  // Two fields are asked under KPI targets; the minimum KPIs for success are no longer one of them.
+  const asked = { ...base, complete: false, sponsor: 'S', objective: 'obj', problemStatement: 'prb', scope: 'scp', stakeholders: 'stk', businessCase: 'bus', budget: '0', resources: 'res', deliverables: 'del', acceptanceCriteria: 'acc', departmentIds: [ids.quiet], risks: [{ title: 'Late', level: 'low', action: 'Watch' }], tasks: [{ name: 'Work', startDate: sun, endDate: sun }] };
+  const bare = await owner('POST', '/api/projects', asked);
   assert.equal(bare.status, 400);
   assert.match(bare.body.error, /Company target \(minimum\)/);
   assert.doesNotMatch(bare.body.error, /Project manager target/, 'the project manager target is optional');
+  assert.doesNotMatch(bare.body.error, /Minimum KPIs/, 'no longer asked');
+  const two = await owner('POST', '/api/projects', { ...asked, name: 'Two targets, nothing else', successTarget: '5%' });
+  assert.equal(two.status, 201, JSON.stringify(two.body));
+  assert.deepEqual([two.body.project.successTarget, two.body.project.pmTarget, two.body.project.successMetric], ['5%', null, null]);
 
   const made = await owner('POST', '/api/projects', { ...base, successTarget: '6%', pmTarget: '10%' });
   assert.equal(made.status, 201, JSON.stringify(made.body));

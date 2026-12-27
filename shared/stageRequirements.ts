@@ -16,7 +16,6 @@ export type StageFieldKey =
   | 'budget'
   | 'resources'
   | 'deliverables'
-  | 'successMetric'
   | 'successTarget'
   | 'pmTarget'
   | 'acceptanceCriteria';
@@ -52,7 +51,6 @@ export const STAGE_FIELDS: Record<ProjectPhase, StageField[]> = {
   'Monitoring & Control': [
     { key: 'successTarget', en: 'Company target (minimum)', ar: 'هدف الشركة (الحد الأدنى)', hintEn: 'The least the company requires for the project to succeed, as a rate or a figure (6%, 3 million). The project is measured against it.', hintAr: 'الحد الأدنى الذي تطلبه الشركة لنجاح المشروع، نسبة أو رقمًا (6%، 3 ملايين). يُحاسب المشروع عليه.', min: 1 },
     { key: 'pmTarget', en: 'Project manager target', ar: 'هدف مدير المشروع', hintEn: 'Optional: a higher target the project manager aims for (10%, 5 million). Reaching it is an extra achievement; missing it is not a failure once the company target is met.', hintAr: 'اختياري: هدف أعلى يسعى إليه مدير المشروع (10%، 5 ملايين). تحقيقه إنجاز إضافي، وعدم بلوغه ليس إخفاقًا ما دام هدف الشركة قد تحقق.', optional: true, min: 1 },
-    { key: 'successMetric', en: 'Minimum KPIs for project success', ar: 'الحد الأدنى من مؤشرات الأداء لنجاح المشروع', hintEn: 'The KPIs the company needs, at the least, to call the project a success.', hintAr: 'مؤشرات الأداء التي تحتاجها الشركة، كحد أدنى، لاعتبار المشروع ناجحًا.' },
   ],
   Closure: [
     { key: 'acceptanceCriteria', en: 'Acceptance and sign-off', ar: 'معايير القبول والاعتماد', hintEn: 'What must be true to accept the project, and who signs it off.', hintAr: 'شروط قبول المشروع، ومن يعتمده.' },
@@ -60,6 +58,9 @@ export const STAGE_FIELDS: Record<ProjectPhase, StageField[]> = {
 };
 
 export const STAGE_FIELD_KEYS = Object.values(STAGE_FIELDS).flatMap((fs) => fs.map((f) => f.key));
+
+/** The minimum KPIs for success: no longer asked, the two targets say it; projects that state them keep them. */
+export const SUCCESS_METRIC_FIELD = { key: 'successMetric', en: 'Minimum KPIs for project success', ar: 'الحد الأدنى من مؤشرات الأداء لنجاح المشروع' } as const;
 
 /** The PMO's risk management strategy: no longer asked of the project manager; projects that have one keep it. */
 export const RISK_PLAN_FIELD = { key: 'riskPlan', en: 'Risk management strategy', ar: 'إدارة المخاطر' } as const;
