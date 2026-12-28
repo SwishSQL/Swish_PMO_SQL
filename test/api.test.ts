@@ -84,6 +84,12 @@ let aiServer: http.Server;
 interface Mail { from: string; to: string[]; raw: string }
 const mails: Mail[] = [];
 let smtpRefuse = false;
+/** The next messages, this many, are answered "not now" the way Microsoft 365 does when too many connections are open. */
+let smtpBusy = 0;
+/** How long the stand-in takes to accept a message, and how many messages it was being given at once. */
+let smtpDelay = 0;
+let smtpOpen = 0;
+let smtpPeak = 0;
 let smtpServer: net.Server;
 let smtpPort = 0;
 let aiPort = 0;
@@ -94,7 +100,12 @@ before(async () => {
     let mail: Mail | null = null;
     let data = false;
     let loginStep = 0;
+    let inMail = false;
     const say = (l: string) => sock.write(l + '\r\n');
+    const endMail = () => {
+      if (inMail) smtpOpen -= 1;
+      inMail = false;
+    };
     say('220 test ESMTP');
     sock.on('data', (chunk) => {
       buf += chunk.toString('latin1');
@@ -105,8 +116,19 @@ before(async () => {
           mail!.raw = buf.slice(0, end);
           buf = buf.slice(end + 5);
           data = false;
-          mails.push(mail!);
-          say('250 queued');
+          const got = mail!;
+          const answer = () => {
+            endMail();
+            if (smtpBusy > 0) {
+              smtpBusy -= 1;
+              say('432 4.3.2 Concurrent connections limit exceeded');
+            } else {
+              mails.push(got);
+              say('250 queued');
+            }
+          };
+          if (smtpDelay) setTimeout(answer, smtpDelay);
+          else answer();
           continue;
         }
         const nl = buf.indexOf('\r\n');
@@ -119,9 +141,16 @@ before(async () => {
         else if (up.startsWith('EHLO') || up.startsWith('HELO')) say('250-test\r\n250 AUTH PLAIN LOGIN');
         else if (up.startsWith('AUTH LOGIN')) { loginStep = 1; say('334 VXNlcm5hbWU6'); }
         else if (up.startsWith('AUTH')) say('235 ok');
-        else if (up.startsWith('MAIL FROM')) { mail = { from: line, to: [], raw: '' }; say('250 ok'); }
+        else if (up.startsWith('MAIL FROM')) {
+          mail = { from: line, to: [], raw: '' };
+          endMail();
+          inMail = true;
+          smtpOpen += 1;
+          smtpPeak = Math.max(smtpPeak, smtpOpen);
+          say('250 ok');
+        }
         else if (up.startsWith('RCPT TO')) {
-          if (smtpRefuse) say('550 no such mailbox');
+          if (smtpRefuse) { endMail(); say('550 no such mailbox'); }
           else { mail!.to.push(line.replace(/^RCPT TO:\s*<?|>?\s*$/gi, '')); say('250 ok'); }
         }
         else if (up === 'DATA') { data = true; say('354 go'); }
@@ -130,6 +159,7 @@ before(async () => {
       }
     });
     sock.on('error', () => undefined);
+    sock.on('close', endMail);
   });
   await new Promise<void>((r) => smtpServer.listen(0, '127.0.0.1', () => r()));
   smtpPort = (smtpServer.address() as { port: number }).port;
@@ -185,6 +215,7 @@ before(async () => {
     SMTP_USER: 'pmo-test@swishhh.net',
     SMTP_PASS: 'not-a-real-password',
     SMTP_INSECURE: '1',
+    MAIL_RETRY_MS: '60',
     INBOUND_ADDRESS: 'abc123@inbound.example.test',
     INBOUND_SECRET: INBOUND_SECRET,
     FOLLOWUP_ENABLED: '1',
@@ -1301,6 +1332,34 @@ test('mail check: an admin can test the mail setup and sees what the mail server
   assert.equal(bad.status, 502);
   assert.match(bad.body.error, /550/);
   assert.ok(!/not-a-real-password/.test(JSON.stringify(bad.body)));
+});
+
+test('emails leave one at a time, and one the mail server answers "not now" to is sent again', async () => {
+  // Five emails asked for in the same moment: the mail server is never given two at once, and all five arrive.
+  smtpDelay = 120;
+  smtpPeak = 0;
+  let since = mails.length;
+  const burst = await Promise.all(Array.from({ length: 5 }, () => owner('POST', '/api/mail/test')));
+  smtpDelay = 0;
+  assert.deepEqual(burst.map((r) => r.status), [200, 200, 200, 200, 200], JSON.stringify(burst.map((r) => r.body)));
+  assert.equal(mails.length, since + 5);
+  assert.equal(smtpPeak, 1, 'the mail server never had two messages open at once');
+
+  // "Not now" once (what Microsoft 365 answers a mailbox with too many connections): the email is sent again.
+  since = mails.length;
+  smtpBusy = 1;
+  const again = await owner('POST', '/api/mail/test');
+  assert.equal(again.status, 200, JSON.stringify(again.body));
+  assert.equal(smtpBusy, 0);
+  assert.equal(mails.length, since + 1, 'it arrived on the second try, once');
+
+  // Still "not now" on the second try: the admin sees what the mail server said.
+  smtpBusy = 2;
+  const bad = await owner('POST', '/api/mail/test');
+  assert.equal(bad.status, 502);
+  assert.match(bad.body.error, /432/);
+  assert.equal(smtpBusy, 0, 'it was tried twice');
+  assert.equal(mails.length, since + 1);
 });
 
 test('work is given only to people of the project department; the PMO may cross', async () => {

@@ -168,7 +168,7 @@ authRouter.post(
     }
     try {
       const mail = passwordEmail(row.name, temp, TEMP_HOURS);
-      await sendMail(row.email, mail.subject, mail.text, mail.html);
+      await sendMail(row.email, mail.subject, mail.text, mail.html, { urgent: true });
     } catch (e) {
       // Nothing reached the person: put the account back as it was, so a link or another try still works.
       await db.query(
@@ -237,7 +237,7 @@ authRouter.post(
     }
     try {
       const mail = resetEmail({ name: row.name, email: row.email, url: `${base}/#/reset/${token}`, minutes: RESET_MINUTES });
-      await sendMail(row.email, mail.subject, mail.text, mail.html);
+      await sendMail(row.email, mail.subject, mail.text, mail.html, { urgent: true });
     } catch (e) {
       await db.query('UPDATE users SET reset_token_hash = NULL, reset_expires_at = NULL, reset_sent_at = NULL WHERE id = $1', [row.id]);
       console.error(`[mail] could not send the reset email to ${row.email}: ${(e as Error).message}`);

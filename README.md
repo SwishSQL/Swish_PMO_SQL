@@ -442,6 +442,11 @@ anything else opens (the server refuses every other request until they have). No
 - It needs a mailbox: `SMTP_HOST`, `SMTP_PORT` (587, STARTTLS), `SMTP_USER`, `SMTP_PASS` and optionally
   `MAIL_FROM` in the server's `.env` (never committed). Without them the button is not shown and everything
   works as before. `MAIL_CC` is deliberately **not** read for these emails. Tests use a stand-in mail server.
+- **Emails leave one at a time.** Microsoft 365 refuses a mailbox that opens several connections at once
+  (`432 4.3.2 Concurrent connections limit exceeded`), and a round of reminders is many emails in the same moment,
+  so each one waits for the one before it. An email the mail server answers "not now" to (the 400s) is tried again
+  after 5 seconds and once more after 20 (`MAIL_RETRY_MS` changes the first pause); the log says
+  `[mail] the mail server said "not now" ...`. A password, a setup link and the test email go ahead of the rest.
 
 ## SWiSH World single sign-on
 
