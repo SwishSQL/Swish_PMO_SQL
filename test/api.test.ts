@@ -2772,8 +2772,8 @@ test('work across departments: asked of the other department, decided by its hea
   assert.equal((await owner('POST', `/api/owner-requests/${nw.body.id}/decide`, { decision: 'approve' })).status, 200);
   const made = (await owner('GET', '/api/meta')).body.users.find((u: any) => u.email === email);
   assert.ok(made && made.setupEmailed === false, 'account made, setup email held');
-  assert.equal(made.companyRoleId, null);
-  assert.deepEqual(made.roleIds, ['member'], 'a team member to begin with, like any account added with no role chosen');
+  assert.equal(made.companyRoleId, 'member', 'a team member to begin with, like any account added with no role chosen');
+  assert.deepEqual(made.roleIds, []);
   const theirTeam = (await owner('GET', `/api/projects/${mk.body.project.id}`)).body.members;
   assert.equal(theirTeam.find((m: any) => m.userId === made.id)?.role, 'Task assignee', 'given work, so on the team');
   assert.equal((await plan()).find((t: any) => t.id === ms('Ask new')).assigneeId, made.id);
@@ -3024,7 +3024,7 @@ test('a person holds one company role and several system roles: both show, and t
   assert.equal(kind('admin'), 'system');
   assert.equal(kind('pm'), 'system');
   assert.equal(kind('program_manager'), 'system', 'program manager is a system role of its own');
-  assert.equal(kind('member'), 'system');
+  assert.equal(kind('member'), 'company', 'team member is a position in the company, chosen under Company role');
   // Accounts from before the two fields: the one role they had is where it belongs.
   const before = (id: number) => meta.users.find((u: any) => u.id === id);
   assert.equal(before(ids.head).companyRoleId, 'dept_head');
@@ -3036,16 +3036,16 @@ test('a person holds one company role and several system roles: both show, and t
   // A department head who is also a project manager: one company role, two system roles. No department here, so
   // nothing about who heads which department changes.
   const email = 'twohats.test@swishhh.net';
-  const made = await owner('POST', '/api/users', { email, name: 'Alia Twohats', companyRoleId: 'dept_head', roleIds: ['pm', 'member'] });
+  const made = await owner('POST', '/api/users', { email, name: 'Alia Twohats', companyRoleId: 'dept_head', roleIds: ['pm', 'program_manager'] });
   assert.equal(made.status, 201, JSON.stringify(made.body));
   assert.equal(made.body.companyRoleId, 'dept_head');
-  assert.deepEqual([...made.body.roleIds].sort(), ['member', 'pm']);
+  assert.deepEqual([...made.body.roleIds].sort(), ['pm', 'program_manager']);
   ids.twoHats = made.body.id;
   await activate(twoHats, tokenOf(email));
   // In the list of people they are under both: neither role hides the other.
   const listed = (await owner('GET', '/api/meta')).body.users.find((u: any) => u.id === ids.twoHats);
   assert.equal(listed.companyRoleId, 'dept_head');
-  assert.ok(listed.roleIds.includes('pm') && listed.roleIds.includes('member'));
+  assert.ok(listed.roleIds.includes('pm') && listed.roleIds.includes('program_manager'));
   // What they may do is what all their roles allow together.
   const mine = (await twoHats('GET', '/api/meta')).body;
   assert.equal(mine.me.companyRoleId, 'dept_head');
@@ -3055,6 +3055,7 @@ test('a person holds one company role and several system roles: both show, and t
   // Each role in the field of its kind, and never nobody's role at all.
   const url = `/api/users/${ids.twoHats}`;
   assert.equal((await owner('PATCH', url, { roleIds: ['dept_head'] })).status, 400, 'a company role is not ticked among the system roles');
+  assert.equal((await owner('PATCH', url, { roleIds: ['pm', 'member'] })).status, 400, 'nor is team member: it is a company role');
   assert.equal((await owner('PATCH', url, { companyRoleId: 'pm' })).status, 400, 'a system role is not a company role');
   assert.equal((await owner('PATCH', url, { roleIds: ['no-such-role'] })).status, 400);
   assert.equal((await owner('PATCH', url, { companyRoleId: null, roleIds: [] })).status, 400, 'someone with no role could do nothing');
@@ -3064,7 +3065,7 @@ test('a person holds one company role and several system roles: both show, and t
   const noCompany = await owner('PATCH', url, { companyRoleId: null });
   assert.equal(noCompany.status, 200, JSON.stringify(noCompany.body));
   assert.equal(noCompany.body.companyRoleId, null);
-  assert.deepEqual([...noCompany.body.roleIds].sort(), ['member', 'pm']);
+  assert.deepEqual([...noCompany.body.roleIds].sort(), ['pm', 'program_manager']);
   const less = (await twoHats('GET', '/api/meta')).body.permissions;
   assert.equal(less.includes('projects.create'), false, 'gone with the company role');
   assert.ok(less.includes('projects.start_plan'), 'the system roles are untouched');
@@ -3107,12 +3108,14 @@ test('a role is a company role or a system role; changing its kind moves the peo
   assert.equal(plain.body.kind, 'system', 'a system role unless said otherwise');
   assert.equal((await owner('DELETE', `/api/roles/${plain.body.id}`)).status, 200);
 
-  // Given as a company role, beside the system role the person already has.
+  // Given as a company role (in place of team member, the one they had), beside a system role.
   const url = `/api/users/${ids.outsider}`;
-  const set = await owner('PATCH', url, { companyRoleId: rid });
+  const was = (await owner('GET', '/api/meta')).body.users.find((x: any) => x.id === ids.outsider);
+  assert.deepEqual([was.companyRoleId, was.roleIds], ['member', []]);
+  const set = await owner('PATCH', url, { companyRoleId: rid, roleIds: ['pm'] });
   assert.equal(set.status, 200, JSON.stringify(set.body));
   assert.equal(set.body.companyRoleId, rid);
-  assert.deepEqual(set.body.roleIds, ['member']);
+  assert.deepEqual(set.body.roleIds, ['pm']);
   assert.ok((await outsider('GET', '/api/meta')).body.permissions.includes('projects.view_all'), 'the company role counts');
   const find = async () => (await owner('GET', '/api/meta')).body.users.find((u: any) => u.id === ids.outsider);
 
@@ -3122,7 +3125,7 @@ test('a role is a company role or a system role; changing its kind moves the peo
   assert.equal(toSystem.body.kind, 'system');
   let u = await find();
   assert.equal(u.companyRoleId, null);
-  assert.deepEqual([...u.roleIds].sort(), ['member', rid].sort());
+  assert.deepEqual([...u.roleIds].sort(), ['pm', rid].sort());
   assert.ok((await outsider('GET', '/api/meta')).body.permissions.includes('projects.view_all'), 'nothing is lost');
 
   // Back to a company role: refused while one of its people already has another company role.
@@ -3133,14 +3136,18 @@ test('a role is a company role or a system role; changing its kind moves the peo
   assert.equal((await owner('PATCH', `/api/roles/${rid}`, { kind: 'company' })).status, 200);
   u = await find();
   assert.equal(u.companyRoleId, rid);
-  assert.deepEqual(u.roleIds, ['member']);
+  assert.deepEqual(u.roleIds, ['pm']);
   assert.equal((await owner('PATCH', '/api/roles/admin', { kind: 'company' })).status, 400, 'PMO admin stays as it is');
 
   // A role someone holds is not deleted, whichever field it is in.
   assert.equal((await owner('DELETE', `/api/roles/${rid}`)).status, 400);
   assert.equal((await owner('PATCH', url, { companyRoleId: null })).status, 200);
   assert.equal((await owner('DELETE', `/api/roles/${rid}`)).status, 200);
-  assert.deepEqual((await find()).roleIds, ['member']);
+  assert.deepEqual((await find()).roleIds, ['pm']);
+  // As they were: a team member and nothing else.
+  const back = await owner('PATCH', url, { companyRoleId: 'member', roleIds: [] });
+  assert.equal(back.status, 200, JSON.stringify(back.body));
+  assert.deepEqual([back.body.companyRoleId, back.body.roleIds], ['member', []]);
 });
 
 test('on a project a person holds one role or several, whatever their role in the company, and everyone added sees it', async () => {
@@ -3245,7 +3252,7 @@ test('what an older version of the application wrote is taken up at the next sta
   };
   const demoted = await add('older.demoted@swishhh.net', { roleIds: ['admin', 'pm'] });
   const moved = await add('older.moved@swishhh.net', { companyRoleId: 'executive', roleIds: ['pm'] });
-  await add('older.kept@swishhh.net', { companyRoleId: 'executive', roleIds: ['pm', 'member'] });
+  await add('older.kept@swishhh.net', { companyRoleId: 'executive', roleIds: ['pm', 'program_manager'] });
   // The version before knows one role per person, users.role_id: it takes PMO admin from one, gives another a
   // different role, and adds an account.
   await testRun(`UPDATE users SET role_id = N'pm' WHERE id = ${demoted};
@@ -3267,7 +3274,7 @@ test('what an older version of the application wrote is taken up at the next sta
     return [r.company_role_id, r.roles, r.role_id];
   };
   assert.deepEqual(roles('older.demoted@swishhh.net'), [null, 'pm', 'pm'], 'the PMO admin who was demoted is no longer one');
-  assert.deepEqual(roles('older.moved@swishhh.net'), [null, 'member', 'member']);
+  assert.deepEqual(roles('older.moved@swishhh.net'), ['member', null, 'member'], 'team member is a company role: it is their position now');
   assert.deepEqual(roles('older.added@swishhh.net'), ['dept_head', null, 'dept_head']);
   const others = (list: any[]) => list.filter((u) => !theirs.includes(u.email));
   assert.deepEqual(others(now), others(before), 'everyone else keeps every role');
@@ -3275,6 +3282,58 @@ test('what an older version of the application wrote is taken up at the next sta
   assert.equal(added.companyRoleId, 'dept_head');
   // An older version deletes an account with a trigger that does not know user_roles: the key takes the roles along.
   assert.equal((await testRun(`SELECT delete_referential_action_desc AS a FROM sys.foreign_keys WHERE name = N'fk_user_roles_user'`))[0].a, 'CASCADE');
+});
+
+test('team member becomes a company role once, at the first start after the change, and its people move with it', async () => {
+  // As on a system from before: Team member is a system role, ticked beside whatever else a person holds.
+  assert.equal((await owner('PATCH', '/api/roles/member', { kind: 'system' })).status, 200);
+  const add = async (email: string, roles: object) => {
+    const r = await owner('POST', '/api/users', { email, name: email.split('@')[0], departmentId: ids.deptA, ...roles });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    return r.body.id as number;
+  };
+  await add('tm.plain@swishhh.net', { roleIds: ['member'] });
+  await add('tm.manager@swishhh.net', { roleIds: ['member', 'pm'] });
+  await add('tm.admin@swishhh.net', { roleIds: ['admin', 'member'] });
+  await add('tm.executive@swishhh.net', { companyRoleId: 'executive', roleIds: ['member', 'pm'] });
+  await testRun(`DELETE FROM schema_flags WHERE name = N'member-company-1'`);
+  const snapshot = () =>
+    testRun(`SELECT u.email, u.role_id, u.company_role_id,
+        (SELECT STRING_AGG(CAST(x.role_id AS NVARCHAR(MAX)), ',') WITHIN GROUP (ORDER BY x.role_id) FROM user_roles x WHERE x.user_id = u.id) AS roles
+      FROM users u ORDER BY u.id`);
+  const before = await snapshot();
+  const holders = before.filter((u) => String(u.roles ?? '').split(',').includes('member'));
+  assert.ok(holders.length > 4, 'the accounts of the other tests hold it too');
+
+  const out = await startAgain();
+  assert.match(out, new RegExp(`Team member is now a company role: ${holders.length - 1} account\\(s\\) hold it as their company role; 1 already had a company role, kept it and no longer hold Team member \\(tm\\.executive\\)`));
+  assert.doesNotMatch(out, /Roles: \d+ account/, 'and the start leaves them as it put them');
+
+  const now = await snapshot();
+  const roles = (email: string) => {
+    const r = now.find((u) => u.email === email);
+    return [r.company_role_id, r.roles, r.role_id];
+  };
+  assert.deepEqual(roles('tm.plain@swishhh.net'), ['member', null, 'member']);
+  assert.deepEqual(roles('tm.manager@swishhh.net'), ['member', 'pm', 'member'], 'the other system roles stay');
+  assert.deepEqual(roles('tm.admin@swishhh.net'), ['member', 'admin', 'admin']);
+  assert.deepEqual(roles('tm.executive@swishhh.net'), ['executive', 'pm', 'executive'], 'one position per person: the one they had stays');
+  assert.ok(now.every((u) => !String(u.roles ?? '').split(',').includes('member')), 'nobody holds it as a system role any more');
+  const untouched = (list: any[]) => list.filter((u) => !holders.some((h) => h.email === u.email));
+  assert.deepEqual(untouched(now), untouched(before), 'everyone else keeps every role');
+  const meta = (await owner('GET', '/api/meta')).body;
+  assert.equal(meta.roles.find((r: any) => r.id === 'member').kind, 'company');
+  const plain = meta.users.find((u: any) => u.email === 'tm.plain@swishhh.net');
+  assert.deepEqual([plain.companyRoleId, plain.roleIds], ['member', []]);
+  assert.deepEqual((await testRun(`SELECT permissions FROM roles WHERE id = N'member'`))[0].permissions, '["projects.edit_own"]', 'what the role allows is as it was');
+
+  // Done once: if the PMO makes it a system role again afterwards, the next start leaves that alone.
+  assert.equal((await owner('PATCH', '/api/roles/member', { kind: 'system' })).status, 200);
+  const later = await startAgain();
+  assert.doesNotMatch(later, /Team member is now a company role/);
+  assert.equal((await testRun(`SELECT kind FROM roles WHERE id = N'member'`))[0].kind, 'system');
+  assert.equal((await owner('PATCH', '/api/roles/member', { kind: 'company' })).status, 200);
+  assert.deepEqual(await snapshot(), now, 'and back as it was');
 });
 
 // ---- Photos -----------------------------------------------------------------------------------------

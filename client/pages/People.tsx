@@ -26,14 +26,14 @@ import {
 } from '@phosphor-icons/react';
 import type { DirectoryEntry, Permission, ProjectSummary, RoleDef, RoleKind, User } from '../../shared/types';
 import { rolesOf } from '../../shared/types';
-import { PERMISSIONS, COMPANY_DOMAIN, MEMBER_ROLE_ID, isCompanyEmail } from '../../shared/permissions';
+import { PERMISSIONS, COMPANY_DOMAIN, MEMBER_ROLE_ID, PM_ROLE_ID, isCompanyEmail, listedUnder } from '../../shared/permissions';
 import { api } from '../api';
 import { navigate, useApp, useLoad, useToast } from '../lib/app';
 import { useT } from '../lib/i18n';
 import type { Key as TKey } from '../lib/i18n';
 import { deptName, fmtDateTime } from '../lib/format';
 import { SPRING, spotlight, stagger } from '../lib/motion';
-import { Avatar, deptColor, Dialog, Field, Segmented } from '../components/ui';
+import { Avatar, deptColor, Dialog, Empty, Field, Segmented } from '../components/ui';
 import { ActivityTab, CalendarTab, DepartmentsTab } from './PeopleExtra';
 import { OrgChart } from '../components/OrgChart';
 import { PermissionMatrix } from '../components/PermissionMatrix';
@@ -271,7 +271,8 @@ function UsersTab() {
   for (const p of projects ?? []) if (p.managerId) projectCount.set(p.managerId, (projectCount.get(p.managerId) ?? 0) + 1);
   const shown = meta.users
     .filter((u) => companyFilter === 'all' || u.companyRoleId === companyFilter)
-    .filter((u) => systemFilter === 'all' || u.roleIds.includes(systemFilter))
+    // Under Project manager is also whoever runs a project today, ticked or not (listing only, no permission).
+    .filter((u) => systemFilter === 'all' || listedUnder(u, systemFilter, projectCount.get(u.id) ?? 0))
     // Name, email, title or department: any part of it, in any case.
     .filter((u) => {
       const q = query.trim().toLowerCase();
@@ -400,7 +401,7 @@ function UsersTab() {
         {(
           [
             ['company', t('us_companyRoles'), companyRoles, companyFilter, setCompanyFilter, (u: User, id: string) => u.companyRoleId === id],
-            ['system', t('us_systemRoles'), systemRoles, systemFilter, setSystemFilter, (u: User, id: string) => u.roleIds.includes(id)],
+            ['system', t('us_systemRoles'), systemRoles, systemFilter, setSystemFilter, (u: User, id: string) => listedUnder(u, id, projectCount.get(u.id) ?? 0)],
           ] as const
         ).map(([kind, label, list, value, setValue, holds]) => (
           <div key={kind} className="role-filter">
@@ -424,6 +425,7 @@ function UsersTab() {
             />
           </div>
         ))}
+        {systemFilter === PM_ROLE_ID && shown.some((u) => !u.roleIds.includes(PM_ROLE_ID)) && <em className="hint role-filter-note">{t('us_pmListed')}</em>}
       </div>
       <div className="filters">
         <div className="search" style={{ flex: '1 1 240px', maxWidth: 360 }}>
@@ -457,6 +459,27 @@ function UsersTab() {
         </button>
       </div>
 
+      {shown.length === 0 && (
+        <Empty
+          title={t(companyFilter !== 'all' && systemFilter !== 'all' && !query.trim() ? 'us_noneBoth' : 'us_none', {
+            company: roleName(companyFilter, lang) ?? '',
+            system: roleName(systemFilter, lang) ?? '',
+          })}
+          body={t(companyFilter !== 'all' && systemFilter !== 'all' ? 'us_noneBothBody' : 'us_noneBody')}
+          action={
+            <button
+              className="btn btn-sm"
+              onClick={() => {
+                setCompanyFilter('all');
+                setSystemFilter('all');
+                setQuery('');
+              }}
+            >
+              {t('us_showEveryone')}
+            </button>
+          }
+        />
+      )}
       <div className="people-grid">
         {shown.map((u, i) => {
           const d = dept(u.departmentId);
@@ -985,8 +1008,8 @@ function GiveAccessDialog({ entry, onClose, onDone }: { entry: DirectoryEntry; o
   const [email, setEmail] = useState('');
   // Someone who already runs projects starts as a project manager; anyone else as a team member.
   const [roles, setRoles] = useState<RoleChoice>(() => {
-    const first = entry.projects > 0 ? 'pm' : MEMBER_ROLE_ID;
-    return { companyRoleId: null, roleIds: meta.roles.some((r) => r.id === first && r.kind === 'system') ? [first] : [] };
+    const first = meta.roles.find((r) => r.id === (entry.projects > 0 ? 'pm' : MEMBER_ROLE_ID));
+    return { companyRoleId: first?.kind === 'company' ? first.id : null, roleIds: first?.kind === 'system' ? [first.id] : [] };
   });
   const [systemAdmin, setSystemAdmin] = useState(false);
   const [error, setError] = useState<string | null>(null);

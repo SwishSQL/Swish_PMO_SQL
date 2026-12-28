@@ -6154,6 +6154,7 @@ button.ps-tile:hover:not(:disabled) { background: var(--surface-2); }
 .role-filters { display: grid; gap: 8px; margin-bottom: 12px; }
 .role-filter { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .role-filter-label { flex: none; width: 168px; font-size: 12px; font-weight: 600; letter-spacing: 0.02em; color: var(--ink-3); }
+.role-filter-note { margin-inline-start: 178px; }
 /* Every role stays in sight: the line of roles wraps instead of scrolling sideways. */
 .role-filter .segmented { display: flex; flex-wrap: wrap; min-width: 0; overflow: visible; }
 .role-filter .segmented button { white-space: nowrap; flex: none; }
@@ -6223,6 +6224,7 @@ button.ps-tile:hover:not(:disabled) { background: var(--surface-2); }
 @media (max-width: 760px) {
   .role-filter { flex-direction: column; align-items: stretch; gap: 4px; }
   .role-filter-label { width: auto; }
+  .role-filter-note { margin-inline-start: 0; }
   .team-key ul { grid-template-columns: 1fr; }
   /* The team on a phone: one block per person (name and Remove, then the role at full width, then their tasks)
      instead of a table too narrow to read the role in. */

@@ -313,14 +313,15 @@ data of the PostgreSQL edition across once (`npm run migrate:from-postgres`).
 
 A person's place in the company and what they do in the system are two separate fields, so one never hides the other:
 
-- **Company role**: one per person, or none (CEO, Board Member, General Manager, Chairman, Department head ...). A select in the
+- **Company role**: one per person, or none (CEO, Board Member, General Manager, Chairman, Department head, Team member ...). A select in the
   person's form. Stored in `users.company_role_id`.
-- **System / project roles**: as many as apply, as checkboxes (PMO admin, Project manager, Program manager, Team member ...).
+- **System / project roles**: as many as apply, as checkboxes (PMO admin, Project manager, Program manager ...).
   Stored in `user_roles`.
 
 A person who is a department head and a project manager holds both, appears under both in every list and filter (the Users page
 has one line of filters for each kind, and the two can be combined), and may do what **all** their roles allow together (the view
-`dbo.user_perms`). Everyone needs at least one role of either kind; an account added with no role chosen starts as Team member.
+`dbo.user_perms`). Everyone needs at least one role of either kind; an account added with no role chosen starts as Team member
+(its company role).
 The owner and the system admins always hold PMO admin. Nobody changes their own roles, the owner apart: nobody else may change
 the owner's account, so the owner sets their own company role and further roles (PMO admin stays).
 
@@ -334,6 +335,15 @@ company roles; the rest stay system roles. "Company General Manager" is renamed 
 one role they had, in the field of its kind, so nobody gains or loses a permission. Tick the further roles a person holds
 afterwards. `users.role_id` is kept as the person's first role for anything that still reads one role; the API still accepts a
 single `roleId`, which means that role and no other.
+
+On the Users page, **Project manager** in the line of system roles also lists whoever runs a project today, ticked or not
+(`listedUnder` in `shared/permissions.ts`), so Department head and Project manager together finds the heads who run projects.
+It is a listing only: what a person may do is still their roles alone. When the two lines match nobody, the page says so.
+
+**Team member is a company role** (2026-12). It was a system role before. The first start after this change moves it
+once (`member-company-1` in `server/seed.ts`): whoever held it and had no company role gets it as their company role, and keeps
+their other system roles; whoever already had a company role keeps that one and no longer holds Team member (the log names
+them). What the role allows does not change. After that its kind is the PMO's to change, like any role.
 
 **Going back to the version before this change** keeps accounts and teams readable: it reads `users.role_id` as the person's
 one role, and deleting an account still works. An account it adds, or a role it gives a person, is taken up at the next
@@ -355,7 +365,7 @@ Created on first boot and editable afterwards (except PMO admin).
 | Executive | Company | See every project, run the review meeting, see the report. |
 | Project manager | System | Their own projects only: edit them, file weekly updates, see the report, and start a plan project nobody has started yet. |
 | Program manager | System | The same as Project manager to begin with; a role of its own so the two can be told apart and given different permissions. |
-| Team member | System | Edit the projects they belong to (their own tasks, unless they manage the project). |
+| Team member | Company | Edit the projects they belong to (their own tasks, unless they manage the project). |
 
 ## Roles and hierarchy
 
