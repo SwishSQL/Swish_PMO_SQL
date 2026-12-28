@@ -4,12 +4,15 @@ import { briefingEmail } from './briefingEmail';
 import type { BriefingData } from './briefingEmail';
 import { FONT, HEALTH, INK, LINE, MUTED, callout, details, emailShell, esc, paragraph, section } from './emailLayout';
 import { replyAddress } from './inbound';
+import { createMailLine } from './mailLine';
 
 // Sending mail, for the password a new person is emailed the first time they sign in. Settings come from the
 // environment only (the .env file or the service settings), never from code or the database:
 //   SMTP_HOST, SMTP_PORT (587), SMTP_USER, SMTP_PASS, MAIL_FROM (defaults to SMTP_USER).
 // Microsoft 365 on port 587 takes STARTTLS: TLS is required unless SMTP_INSECURE=1, which exists for local
 // development and the tests' stand-in mail server and must never be set on a real mailbox.
+// Emails leave one at a time (see mailLine.ts): Microsoft 365 refuses a mailbox that opens several connections at
+// once. MAIL_RETRY_MS is the pause before an email the server answered "not now" to is tried again (5000).
 // MAIL_CC is deliberately not used here: a copy of an emailed password would reach whoever is on that list.
 // Every email is in English only: the working language of the company's mail (the app itself is bilingual).
 
@@ -54,17 +57,29 @@ function getTransport(): Transporter {
   return transport;
 }
 
-/** Replies go to the inbound address with this recipient's tag, when replies are set up (see inbound.ts). */
-export async function sendMail(to: string, subject: string, text: string, html: string, thread?: { inReplyTo?: string; ref?: string }): Promise<void> {
-  await getTransport().sendMail({
-    from: setting('MAIL_FROM') || setting('SMTP_USER'),
-    to,
-    replyTo: replyAddress(to, thread?.ref),
-    subject,
-    text,
-    html,
-    ...(thread?.inReplyTo ? { inReplyTo: thread.inReplyTo, references: thread.inReplyTo } : {}),
-  });
+const line = createMailLine({
+  retryMs: () => Number(setting('MAIL_RETRY_MS')) || 5000,
+  onRetry: (e, ms) => console.warn(`[mail] the mail server said "not now" (${(e as Error).message}); trying again in ${Math.round(ms / 1000)} s`),
+});
+
+/**
+ * Replies go to the inbound address with this recipient's tag, when replies are set up (see inbound.ts).
+ * `urgent` is for an email someone is waiting for on the screen (a password, a test): it goes ahead of the rest.
+ */
+export async function sendMail(to: string, subject: string, text: string, html: string, thread?: { inReplyTo?: string; ref?: string; urgent?: boolean }): Promise<void> {
+  await line(
+    () =>
+      getTransport().sendMail({
+        from: setting('MAIL_FROM') || setting('SMTP_USER'),
+        to,
+        replyTo: replyAddress(to, thread?.ref),
+        subject,
+        text,
+        html,
+        ...(thread?.inReplyTo ? { inReplyTo: thread.inReplyTo, references: thread.inReplyTo } : {}),
+      }),
+    thread?.urgent,
+  );
 }
 
 /** The email for a project or a task given to someone. */

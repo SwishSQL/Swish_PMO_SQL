@@ -180,7 +180,7 @@ async function deliverSetupLink(
   const base = appBase() || `${req.protocol}://${req.get('host')}`;
   const mail = setupEmail({ name: user.name, email: user.email, url: `${base}/#/activate/${invite.token}`, expires: invite.expires, reset, by: req.user!.name });
   try {
-    await sendMail(user.email, mail.subject, mail.text, mail.html);
+    await sendMail(user.email, mail.subject, mail.text, mail.html, { urgent: true });
     await db.query('UPDATE users SET setup_emailed_at = SYSDATETIMEOFFSET() WHERE id = $1', [user.id]);
     await logActivity(db, null, req.user!.id, 'user.setup_emailed', { email: user.email, reset });
     return { emailed: true };
@@ -528,7 +528,7 @@ metaRouter.post(
     if (!mailEnabled()) throw new HttpError(503, 'Mail is not set up: SMTP_HOST, SMTP_USER and SMTP_PASS are missing on the server.');
     try {
       const mail = testEmail();
-      await sendMail(req.user!.email, mail.subject, mail.text, mail.html);
+      await sendMail(req.user!.email, mail.subject, mail.text, mail.html, { urgent: true });
     } catch (e) {
       // What the mail server said (never the password: the library does not echo it).
       const err = e as Error & { code?: string; responseCode?: number };
