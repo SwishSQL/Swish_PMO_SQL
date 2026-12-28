@@ -85,8 +85,8 @@ export function withAdmin(c: RoleChoice): RoleChoice {
 }
 
 /**
- * What a new account starts with when nobody chose: Team member, in the field of that role's kind (a system role,
- * unless the PMO made it a company role). Null when the role is gone.
+ * What a new account starts with when nobody chose: Team member, in the field of that role's kind (a company role,
+ * unless the PMO made it a system role). Null when the role is gone.
  */
 export async function startingRoles(q: Queryable): Promise<RoleChoice | null> {
   const { rows } = await q.query('SELECT kind FROM roles WHERE id = $1', [MEMBER_ROLE_ID]);

@@ -4,7 +4,7 @@
 import { db } from './db';
 import { INVITE_DAYS, issueInvite } from './auth';
 import { ownerEmails, ownerName } from './ownerEmails';
-import { ADMIN_ROLE_ID, COMPANY_DOMAIN, COMPANY_ROLE_IDS, COMPANY_ROLE_NAMES, DEFAULT_ROLES, isCompanyEmail } from '../shared/permissions';
+import { ADMIN_ROLE_ID, COMPANY_DOMAIN, COMPANY_ROLE_IDS, COMPANY_ROLE_NAMES, DEFAULT_ROLES, MEMBER_ROLE_ID, isCompanyEmail } from '../shared/permissions';
 import { quarterRange, todayIso } from '../shared/dates';
 
 /** The tracker's categories are the company's own grouping: they become the departments. */
@@ -56,6 +56,7 @@ export async function seedReference(): Promise<void> {
     );
   }
   await splitRoles();
+  await memberIsCompanyRole();
 
   // Hierarchy change (2026-10): only department heads start projects, so the old Project manager role
   // stops being able to. Done once: after that the owner's edits to roles are left alone.
@@ -152,6 +153,44 @@ async function splitRoles(): Promise<void> {
       [ids],
     );
     console.log(`[seed] Roles: ${ids.length} account(s) now hold the single role recorded for them (a system from before, or an account an older version added or changed).`);
+  });
+}
+
+/**
+ * Team member is a position in the company, not a responsibility in the system (2026-12): it is chosen under
+ * Company role, and the system roles are what a person does in the system (PMO admin, project manager...). Done once, on a
+ * system where it is still a system role; after that the kind of the role is the PMO's to change, as for any role.
+ *  - Whoever holds it and has no company role gets it as their company role. Their other system roles stay.
+ *  - Whoever holds it and already has a company role keeps that one (a person holds one position) and no longer
+ *    holds Team member. They are named in the log.
+ * users.role_id, the single role of before, follows by the rule saveRoles keeps (PMO admin, else the company role),
+ * so the next start leaves these accounts alone.
+ */
+async function memberIsCompanyRole(): Promise<void> {
+  await db.tx(async (q) => {
+    const { rows: first } = await q.query(`INSERT INTO schema_flags (name) OUTPUT INSERTED.name SELECT 'member-company-1' WHERE NOT EXISTS (SELECT 1 FROM schema_flags WHERE name = 'member-company-1')`);
+    if (!first.length) return;
+    const { rows: role } = await q.query(`UPDATE roles SET kind = 'company' OUTPUT INSERTED.id WHERE id = $1 AND kind = 'system'`, [MEMBER_ROLE_ID]);
+    if (!role.length) return;
+    const { rows: holders } = await q.query(
+      'SELECT u.id, u.name, u.company_role_id FROM users u JOIN user_roles ur ON ur.user_id = u.id AND ur.role_id = $1 ORDER BY u.name',
+      [MEMBER_ROLE_ID],
+    );
+    if (!holders.length) return;
+    const ids = holders.map((h) => h.id as number);
+    await q.query('UPDATE users SET company_role_id = $1 WHERE company_role_id IS NULL AND id IN (SELECT CAST(value AS INT) FROM OPENJSON($2))', [MEMBER_ROLE_ID, ids]);
+    await q.query('DELETE FROM user_roles WHERE role_id = $1', [MEMBER_ROLE_ID]);
+    await q.query(
+      `UPDATE u SET role_id = CASE WHEN EXISTS (SELECT 1 FROM user_roles a WHERE a.user_id = u.id AND a.role_id = $2) THEN $2 ELSE u.company_role_id END
+         FROM users u WHERE u.id IN (SELECT CAST(value AS INT) FROM OPENJSON($1))`,
+      [ids, ADMIN_ROLE_ID],
+    );
+    const kept = holders.filter((h) => h.company_role_id);
+    console.log(
+      `[seed] Team member is now a company role: ${holders.length - kept.length} account(s) hold it as their company role` +
+        (kept.length ? `; ${kept.length} already had a company role, kept it and no longer hold Team member (${kept.map((h) => h.name).join(', ')})` : '') +
+        '.',
+    );
   });
 }
 

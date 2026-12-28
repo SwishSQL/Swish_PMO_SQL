@@ -2,8 +2,8 @@
 // from the Users & permissions screen. Only this catalogue lives in code.
 //
 // A role is of one of two kinds. A company role is the person's position in the company (CEO, board member,
-// department head...): a person holds one at most. A system role is a responsibility inside the system and its
-// projects (PMO admin, project manager, program manager, team member): a person holds as many as they carry.
+// department head, team member...): a person holds one at most. A system role is a responsibility inside the system
+// and its projects (PMO admin, project manager, program manager): a person holds as many as they carry.
 // What a person may do is everything their roles allow together, so one role never takes away what another gives.
 
 export const PERMISSIONS = [
@@ -34,8 +34,10 @@ export const ROLE_KINDS = ['company', 'system'] as const;
 export type RoleKind = (typeof ROLE_KINDS)[number];
 
 export const ADMIN_ROLE_ID = 'admin';
-/** The system role a new account starts with when none is chosen. */
+/** The role a new account starts with when none is chosen: Team member, a position in the company. */
 export const MEMBER_ROLE_ID = 'member';
+/** The system role of a project manager. */
+export const PM_ROLE_ID = 'pm';
 export const COMPANY_DOMAIN = '@swishhh.net';
 
 /** Shortest password accepted, the same rule as the old Execution Framework tracker. */
@@ -69,7 +71,7 @@ export const DEFAULT_ROLES: { id: string; name: string; nameAr: string; kind: Ro
     permissions: ['projects.view_all', 'meeting.run', 'report.view'],
   },
   {
-    id: 'pm',
+    id: PM_ROLE_ID,
     name: 'Project manager',
     nameAr: 'مدير مشروع',
     kind: 'system',
@@ -85,8 +87,20 @@ export const DEFAULT_ROLES: { id: string; name: string; nameAr: string; kind: Ro
     kind: 'system',
     permissions: ['projects.edit_own', 'projects.start_plan', 'updates.write', 'report.view'],
   },
-  { id: MEMBER_ROLE_ID, name: 'Team member', nameAr: 'عضو فريق', kind: 'system', permissions: ['projects.edit_own'] },
+  // A position in the company, like a department head: what someone is when they hold no other (2026-12; a system
+  // role before, see memberIsCompanyRole in server/seed.ts).
+  { id: MEMBER_ROLE_ID, name: 'Team member', nameAr: 'عضو فريق', kind: 'company', permissions: ['projects.edit_own'] },
 ];
+
+/**
+ * Whether a person is listed under a system role in the list of people (Users, the line of system roles): the roles
+ * ticked for them, and under Project manager also whoever runs a project today, ticked or not. A department head who
+ * runs projects is then found under Department head and Project manager together. Listing only: it gives no
+ * permission, and what a person may do is still their roles alone.
+ */
+export function listedUnder(u: { roleIds: string[] }, roleId: string, projectsLed: number): boolean {
+  return u.roleIds.includes(roleId) || (roleId === PM_ROLE_ID && projectsLed > 0);
+}
 
 /** Names (lower case) of the roles that are positions in the company: an existing system is sorted by them once. */
 export const COMPANY_ROLE_NAMES = ['ceo', 'chief executive officer', 'board member', 'chairman', 'company general manager', 'general manager', 'department head', 'executive', 'company owner'];
