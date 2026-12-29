@@ -8,7 +8,7 @@ import type { Key as TKey } from '../lib/i18n';
 import { Dialog } from './ui';
 import { openTask } from './OpenTask';
 import { fmtDate } from '../lib/format';
-import { link as noteLink, text as noteText } from './Notifications';
+import { detail as noteDetail, link as noteLink, text as noteText } from './Notifications';
 import type { Notification } from './Notifications';
 
 // "Needs your action": what waits for this person (escalations, approvals, plans to baseline).
@@ -156,21 +156,47 @@ function useActionText() {
         : t(`act_${a.kind}` as TKey, { date: a.date ?? '' });
 }
 
-/** The list of items, in the pop-up and in the notification center. */
-export function ActionItems({ items, onOpen }: { items: MyAction[]; onOpen: (a: MyAction) => void }) {
+/**
+ * The list of items, in the pop-up and in the notification center. Each says enough to judge it without opening
+ * it: what it is about (the name opens it), why (the note or the reason written with it), who asked, and the project
+ * it belongs to (its own way in).
+ */
+export function ActionItems({ items, onOpen, onLeave }: { items: MyAction[]; onOpen: (a: MyAction) => void; onLeave: () => void }) {
   const { t, lang } = useT();
   const text = useActionText();
   return (
     <ul className="act-list">
       {items.map((a) => {
         const Icon = ICON[a.kind];
+        // Names are mostly English inside Arabic lines: isolating each keeps it whole, in its own direction.
+        const iso = (x: string) => `\u2068${x}\u2069`;
+        const facts =
+          a.kind === 'escalation'
+            ? [a.by ? t('act_raisedBy', { by: iso(a.by) }) : t('act_raisedAuto'), a.owner && `${t('owner')}: ${iso(a.owner)}`, a.date && `${t('dueDate')}: ${fmtDate(a.date, lang, true)}`]
+            : a.kind === 'date_change' || a.kind === 'change_request'
+              ? [a.by && t('act_askedBy', { by: iso(a.by) })]
+              : [];
+        const why = a.kind === 'note' ? noteDetail(asNote(a)) : (a.detail ?? null);
         return (
           <li key={a.key} className={`act-${a.kind}`}>
             <Icon size={20} weight="duotone" aria-hidden />
             <div>
               <span className="act-what">{text(a)}</span>
-              <strong>{a.title}</strong>
-              <span className="code">{a.projectCode}</span>
+              <button type="button" className="act-title" dir="auto" onClick={() => onOpen(a)} title={t('act_open')}>
+                {a.title}
+              </button>
+              {why && (
+                <span className="act-detail" dir="auto">
+                  {why}
+                </span>
+              )}
+              {facts.filter(Boolean).length > 0 && <span className="act-facts">{facts.filter(Boolean).join(' · ')}</span>}
+              {a.projectId > 0 && a.projectCode && (
+                <a className="act-project" href={`#/projects/${a.projectId}/plan`} onClick={onLeave} title={t('openProject')}>
+                  <span className="code">{a.projectCode}</span>
+                  {a.projectName && a.projectName !== a.title ? <span dir="auto">{a.projectName}</span> : null}
+                </a>
+              )}
             </div>
             <button className="btn btn-sm btn-primary" onClick={() => onOpen(a)}>
               {t('act_open')} <ArrowRight size={14} aria-hidden style={{ transform: lang === 'ar' ? 'scaleX(-1)' : undefined }} />
@@ -287,11 +313,11 @@ export function ActionPopup() {
         </button>
       }
     >
-      <ActionItems items={fresh.length ? fresh : items} onOpen={go} />
+      <ActionItems items={fresh.length ? fresh : items} onOpen={go} onLeave={close} />
       {fresh.length > 0 && earlier.length > 0 && (
         <details className="act-earlier">
           <summary>{t('act_earlier', { n: earlier.length })}</summary>
-          <ActionItems items={earlier} onOpen={go} />
+          <ActionItems items={earlier} onOpen={go} onLeave={close} />
         </details>
       )}
     </Dialog>
@@ -312,6 +338,7 @@ export function ActionsInBell({ onOpened }: { onOpened: () => void }) {
           onOpened();
           openAction(a);
         }}
+        onLeave={onOpened}
       />
     </section>
   );

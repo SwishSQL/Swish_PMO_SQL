@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { ArrowRight, CalendarX, Check, DotsThree, PaperPlaneRight, Siren, Trash, X } from '@phosphor-icons/react';
+import { ArrowRight, ArrowSquareOut, CalendarX, Check, DotsThree, PaperPlaneRight, Siren, Trash, X } from '@phosphor-icons/react';
 import type { DeadlineChange, Dependency, Escalation, EscalationStep, MilestoneUpdate, OwnerRequest, Task, TaskStatus, User } from '../../shared/types';
 import { OwnerPicker } from './OwnerPicker';
 import { spanDays } from '../../shared/dates';
@@ -47,6 +47,8 @@ interface Props {
   onReload: () => void;
   /** Opened to complete it (status Done, 100%) or to reopen it: the update form starts there, the comment ready. */
   preset?: 'done' | 'reopen';
+  /** Opened away from its project's page (a notification, My work): the project is named, and is the way to its plan. */
+  project?: { id: number; code: string; name: string };
 }
 
 export function TaskPanel(p: Props) {
@@ -186,6 +188,8 @@ export function TaskPanel(p: Props) {
   // The highest escalation still open, and the step the next one goes to by itself: the first above it with
   // someone on it (the CEO when nobody is).
   const escOpenAt = Math.max(0, ...escs.filter((e) => !e.resolvedAt).map((e) => e.level));
+  // The escalation still open at the highest step: why this item is in front of whoever it reached.
+  const openEsc = escs.filter((e) => !e.resolvedAt).sort((a, b) => b.level - a.level || b.id - a.id)[0];
   const escAutoNext = steps.find((s) => s.level > escOpenAt && s.hasAccount) ?? (escOpenAt < steps.length ? steps[steps.length - 1] : undefined);
   const raiseEscalation = () =>
     guarded(async () => {
@@ -328,6 +332,13 @@ export function TaskPanel(p: Props) {
           <h2 className="dialog-title" style={{ marginTop: 2 }}>
             {task.name}
           </h2>
+          {p.project && (
+            <a className="tp-project" href={`#/projects/${p.project.id}/plan?task=${task.id}`} onClick={() => p.onClose()} title={t('tp_openInPlan')}>
+              <span className="code">{p.project.code}</span>
+              <span dir="auto">{p.project.name}</span>
+              <ArrowSquareOut size={13} aria-hidden />
+            </a>
+          )}
         </div>
         <div style={{ display: 'flex', gap: 2, alignItems: 'flex-start' }}>
           <LearnMore page="task" />
@@ -357,6 +368,41 @@ export function TaskPanel(p: Props) {
         </div>
       </div>
       <div className="dialog-body" style={{ display: 'grid', gap: 18, flex: 1 }}>
+        {/* An open escalation comes first: what is asked, by whom and since when, before anything else on the item. */}
+        {openEsc && (
+          <section className="esc-banner" aria-label={t('escalations')}>
+            <div className="esc-banner-head">
+              <Siren size={16} weight="fill" aria-hidden />
+              <strong>{t('escBannerTitle', { n: openEsc.level, to: `\u2068${openEsc.toName}\u2069` })}</strong>
+            </div>
+            {openEsc.note && (
+              <p dir="auto">
+                <MentionText text={openEsc.note} />
+              </p>
+            )}
+            <div className="muted" style={{ fontSize: 12 }}>
+              {openEsc.raisedBy ? t('escRaisedBy', { by: `\u2068${who(openEsc.raisedBy)}\u2069` }) : t('escRaisedAuto')} · {fmtDateTime(openEsc.raisedAt, lang)}
+            </div>
+            <div className="esc-banner-actions">
+              {!ro && (
+                <button className="btn btn-sm" disabled={busy} onClick={() => resolveEsc(openEsc)}>
+                  <Check size={14} aria-hidden />
+                  {t('escClose')}
+                </button>
+              )}
+              <button
+                className="btn btn-ghost btn-sm"
+                onClick={(e) => {
+                  const el = e.currentTarget.closest('.drawer')?.querySelector<HTMLElement>('[data-tour="escalations"]');
+                  if (el instanceof HTMLDetailsElement) el.open = true;
+                  el?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+                }}
+              >
+                {t('escSeeAll')}
+              </button>
+            </div>
+          </section>
+        )}
         {managed && (
           <div className="state-chips">
             {lateDays > 0 && <span className="flag-chip bad">{t('tp_daysLate', { n: lateDays })}</span>}
@@ -414,11 +460,27 @@ export function TaskPanel(p: Props) {
         {!isSummary && (
           <section className="update-card" aria-label={t('postUpdate')}>
             <div className="update-card-head">
-              <strong>{t('postUpdate')}</strong>
+              <strong>{ro ? t('tp_stateNow') : t('postUpdate')}</strong>
               <span className="muted">
                 {task.lastUpdateOn ? t('updatedOn', { d: fmtDate(task.lastUpdateOn, lang, true) }) : t('neverUpdated')}
               </span>
             </div>
+            {ro ? (
+              // Someone who reads the item and reports nothing on it: where it stands, not a form they cannot use.
+              <div className="tp-state">
+                <div className="state-chips">
+                  {lateDays > 0 && <span className="flag-chip bad">{t('tp_daysLate', { n: lateDays })}</span>}
+                  <span className="flag-chip">
+                    {t(`status_${task.status}`)} · {task.progress}%
+                  </span>
+                </div>
+                {task.blocker && (
+                  <p className="update-log-blocker" dir="auto">
+                    {t('blockerLabel')}: {task.blocker}
+                  </p>
+                )}
+              </div>
+            ) : (
             <div className="form-grid">
               <Field label={t('status')}>
                 <select
@@ -457,6 +519,7 @@ export function TaskPanel(p: Props) {
                 <MentionTextarea className="textarea" style={{ minHeight: 48 }} value={blocker} disabled={ro} onChange={(e) => setBlocker(e.target.value)} />
               </Field>
             </div>
+            )}
             {!ro && (
               <button className="btn btn-primary" style={{ justifySelf: 'start' }} disabled={posting || !dirty} onClick={post}>
                 <PaperPlaneRight size={15} weight="bold" aria-hidden />
@@ -705,7 +768,7 @@ export function TaskPanel(p: Props) {
           </div>
         )}
 
-        {compact ? (task.notes ? fold(t('notes'), false, <p className="fold-text">{task.notes}</p>) : null) : (
+        {compact ? (task.notes ? fold(t('notes'), ro, <p className="fold-text">{task.notes}</p>) : null) : (
         <Field label={t('notes')}>
           <MentionTextarea
             className="textarea"

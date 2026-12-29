@@ -1,8 +1,9 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import type { ProjectDetail, Task } from '../../shared/types';
 import { criticalPath } from '../../shared/schedule';
 import { api } from '../api';
 import { useApp, useLoad, useToast } from '../lib/app';
+import { useT } from '../lib/i18n';
 import { TaskPanel } from './TaskPanel';
 import { ClosureDocsPanel } from './ClosureDocs';
 
@@ -19,8 +20,17 @@ export function isMine(task: Task, me: { id: number; name: string }): boolean {
 export function TaskPanelHost({ projectId, taskId, preset, onClose, onChanged }: { projectId: number; taskId: number; preset?: 'done' | 'reopen'; onClose: () => void; onChanged: () => void }) {
   const { meta, can, canGovernProject } = useApp();
   const toast = useToast();
-  const { data, reload } = useLoad(() => api.get<ProjectDetail>(`/api/projects/${projectId}`), [projectId]);
+  const { t } = useT();
+  const { data, reload, error } = useLoad(() => api.get<ProjectDetail>(`/api/projects/${projectId}`), [projectId]);
   const crit = useMemo(() => (data ? criticalPath(data.tasks, data.dependencies) : null), [data]);
+  // The project cannot be read by this person, or the item is no longer in it: say so, instead of opening nothing.
+  const missing = Boolean(error) || (data !== null && !data.tasks.some((x) => x.id === taskId));
+  useEffect(() => {
+    if (!missing) return;
+    toast(t('tp_cannotOpen'), 'bad');
+    onClose();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [missing]);
   if (!data || !crit) return null;
   const task = data.tasks.find((x) => x.id === taskId);
   if (!task) return null;
@@ -53,6 +63,7 @@ export function TaskPanelHost({ projectId, taskId, preset, onClose, onChanged }:
       isCritical={crit.critical.has(task.id)}
       floatDays={crit.floatDays.get(task.id)}
       preset={preset}
+      project={{ id: data.project.id, code: data.project.code, name: data.project.name }}
       onClose={onClose}
       onPatch={(patch) => after(api.patch(`/api/tasks/${task.id}`, patch))}
       onReload={() => (reload(), onChanged())}

@@ -4097,21 +4097,62 @@ a.btn {
   list-style: none;
 }
 
+/* A notification: its line and what was written with it open it; the project under it is a link of its own. */
 .notif {
+  display: grid;
+  gap: 4px;
+  padding: 12px;
+  border-radius: var(--r-md);
+  color: var(--ink-2);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.notif-main {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   gap: 12px;
   width: 100%;
-  padding: 12px;
+  padding: 0;
   border: 0;
-  border-radius: var(--r-md);
   background: transparent;
-  color: var(--ink-2);
+  color: inherit;
   font: inherit;
-  font-size: 13.5px;
-  line-height: 1.5;
   text-align: start;
   cursor: pointer;
+}
+
+.notif-main:hover .notif-body > span:first-child {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.notif-detail {
+  padding-inline-start: 10px;
+  border-inline-start: 2px solid var(--line-2, var(--line));
+  color: var(--ink);
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.notif .notif-meta {
+  padding-inline-start: 44px;
+}
+
+.notif-meta a {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--ink-2);
+  text-decoration: none;
+}
+
+.notif-meta a:hover {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 .notif:hover {
@@ -5688,6 +5729,31 @@ a.kpi:hover { background: var(--surface-2); }
 .act-list li { display: grid; grid-template-columns: 24px 1fr auto; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-md); }
 .act-list li > div { display: grid; gap: 2px; min-width: 0; }
 .act-list li strong { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The name opens the item; under it, why it is here, who asked, and the project it belongs to. */
+.act-title { justify-self: start; max-width: 100%; padding: 0; border: 0; background: none; color: var(--ink); font: inherit; font-weight: 600; text-align: start; overflow-wrap: anywhere; cursor: pointer; }
+.act-title:hover { text-decoration: underline; text-underline-offset: 3px; }
+.act-detail { margin: 2px 0; padding-inline-start: 10px; border-inline-start: 2px solid var(--line); font-size: 13px; color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.act-facts { font-size: 12.5px; color: var(--ink-2); }
+.act-project { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 6px; justify-self: start; max-width: 100%; font-size: 12.5px; color: var(--ink-2); text-decoration: none; overflow-wrap: anywhere; }
+.act-project:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+.act-list li { align-items: start; }
+.act-list li > svg { margin-top: 2px; }
+/* The task panel away from its project: the project under the name, the way to its plan. */
+.tp-project { display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 13px; color: var(--ink-2); text-decoration: none; }
+.tp-project .code { flex: none; white-space: nowrap; }
+.tp-project > svg { flex: none; }
+.tp-project:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+.tp-state { display: grid; gap: 8px; }
+.tp-state p { margin: 0; }
+/* An open escalation, first in the panel. */
+.esc-banner { display: grid; gap: 6px; padding: 12px 14px; border: 1px solid color-mix(in oklab, var(--bad) 40%, var(--line)); border-radius: var(--r-md); background: color-mix(in oklab, var(--bad) 6%, var(--surface)); }
+.esc-banner-head { display: flex; align-items: center; gap: 8px; font-size: 13.5px; }
+.esc-banner-head > svg { color: var(--bad); flex: none; }
+.esc-banner p { margin: 0; font-size: 13.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.esc-banner-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+/* Follow-up: the item and its project are links. */
+.fu-link { color: inherit; text-decoration: none; }
+.fu-link:hover { text-decoration: underline; text-underline-offset: 3px; }
 .act-what { font-size: 12.5px; color: var(--ink-2); }
 .act-escalation { border-color: color-mix(in oklab, var(--bad) 40%, var(--line)); }
 .act-escalation > svg { color: var(--bad); }

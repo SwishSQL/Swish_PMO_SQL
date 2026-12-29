@@ -36,13 +36,13 @@ notificationsRouter.put(
   }),
 );
 
-/** The latest 60, newest first, with the project code to show beside each. */
+/** The latest 60, newest first, with the project (code and name) to show beside each and to open from it. */
 notificationsRouter.get(
   '/notifications',
   route(async (req, res) => {
     await ensureReminders(req.user!.id);
     const { rows } = await db.query(
-      `SELECT TOP (60) n.*, p.code AS project_code FROM notifications n LEFT JOIN projects p ON p.id = n.project_id
+      `SELECT TOP (60) n.*, p.code AS project_code, p.name AS project_name FROM notifications n LEFT JOIN projects p ON p.id = n.project_id
         WHERE n.user_id = $1 ORDER BY n.created_at DESC, n.id DESC`,
       [req.user!.id],
     );
@@ -52,6 +52,7 @@ notificationsRouter.get(
         kind: r.kind,
         projectId: r.project_id,
         projectCode: r.project_code,
+        projectName: r.project_name,
         taskId: r.task_id,
         data: typeof r.data === 'string' ? JSON.parse(r.data) : r.data,
         createdAt: new Date(r.created_at).toISOString(),
