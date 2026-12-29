@@ -3367,12 +3367,56 @@ test('a new project states its work plan: one task at least, dated inside the pr
   assert.ok(made.body.members.some((m: any) => m.userId === ids.member), 'whoever is given a task joins the team');
   assert.equal((await member('GET', `/api/projects/${made.body.project.id}`)).status, 200, 'and sees the project');
 
-  // Anyone but the PMO gives work to the people of the project's own department.
-  const away = await owner('POST', '/api/users', { email: 'away.test@swishhh.net', name: 'Aya Away', roleId: 'member', departmentId: ids.deptB });
+  // Anyone can be named in the work plan. Someone of another department is asked of their department head when the
+  // project is created (the PMO, where it has no head yet): the task waits with nobody on it until that is decided.
+  const far = await owner('POST', '/api/departments', { name: 'Away Department', code: 'AWY' });
+  assert.equal(far.status, 201, JSON.stringify(far.body));
+  const away = await owner('POST', '/api/users', { email: 'away.test@swishhh.net', name: 'Aya Away', roleId: 'member', departmentId: far.body.id });
   assert.equal(away.status, 201, JSON.stringify(away.body));
-  const cross = await head('POST', '/api/projects', { ...base, name: 'Across departments', managerId: undefined, tasks: [{ name: 'Not theirs to give', startDate: sun, endDate: sun, assigneeId: away.body.id }] });
-  assert.equal(cross.status, 400, JSON.stringify(cross.body));
-  assert.match(cross.body.error, /another department/);
+  const heardBefore = (await owner('GET', '/api/notifications')).body.filter((n: any) => n.kind === 'owner.requested').length;
+  const cross = await head('POST', '/api/projects', {
+    ...base, name: 'Across departments', managerId: undefined,
+    tasks: [
+      { name: 'Theirs once approved', startDate: sun, endDate: sun, assigneeId: away.body.id },
+      { name: 'Also theirs', startDate: addDays(sun, 1), endDate: addDays(sun, 1), assigneeId: away.body.id },
+      { name: 'Mine at once', startDate: sun, endDate: sun, assigneeId: ids.head },
+    ],
+  });
+  assert.equal(cross.status, 201, JSON.stringify(cross.body));
+  const crossId = cross.body.project.id;
+  const crossTask = (n: string) => cross.body.tasks.find((x: any) => x.name === n);
+  assert.equal(crossTask('Theirs once approved').assigneeId, null, 'nobody is on it until their head approves');
+  assert.equal(crossTask('Mine at once').assigneeId, ids.head, 'the project\'s own people are given theirs at once');
+  assert.ok(!cross.body.members.some((m: any) => m.userId === away.body.id), 'and they are not on the team yet');
+  const waiting = (await head('GET', `/api/projects/${crossId}/owner-requests`)).body;
+  assert.deepEqual(
+    waiting.map((r: any) => [r.taskName, r.kind, r.userId, r.departmentId, r.status]).sort(),
+    [['Also theirs', 'person', away.body.id, far.body.id, 'pending'], ['Theirs once approved', 'person', away.body.id, far.body.id, 'pending']],
+  );
+  const heard = (await owner('GET', '/api/notifications')).body.filter((n: any) => n.kind === 'owner.requested');
+  assert.equal(heard.length, heardBefore + 1, 'whoever decides hears once for the project, not once a task');
+  const first = waiting.find((r: any) => r.taskName === 'Theirs once approved');
+  assert.ok((await owner('GET', '/api/owner-requests/inbox')).body.some((r: any) => r.id === first.id), 'no head yet: the PMO decides');
+  assert.equal((await head('POST', `/api/owner-requests/${first.id}/decide`, { decision: 'approve' })).status, 403, 'not the one who asked');
+  assert.equal((await owner('POST', `/api/owner-requests/${first.id}/decide`, { decision: 'approve' })).status, 200);
+  const after = (await owner('GET', `/api/projects/${crossId}`)).body;
+  assert.equal(after.tasks.find((x: any) => x.name === 'Theirs once approved').assigneeId, away.body.id, 'approved: the task is theirs');
+  assert.equal(after.tasks.find((x: any) => x.name === 'Also theirs').assigneeId, null, 'the other one still waits');
+  assert.ok(after.members.some((m: any) => m.userId === away.body.id), 'and they join the team');
+
+  // The head of that department is the one who would be asked: they give their own people work directly.
+  assert.equal((await owner('PATCH', `/api/departments/${far.body.id}`, { headUserId: ids.head })).status, 200);
+  const theirs = await head('POST', '/api/projects', { ...base, name: 'Across my two departments', managerId: undefined, tasks: [{ name: 'My other team', startDate: sun, endDate: sun, assigneeId: away.body.id }] });
+  assert.equal(theirs.status, 201, JSON.stringify(theirs.body));
+  assert.equal(theirs.body.tasks.find((x: any) => x.name === 'My other team').assigneeId, away.body.id);
+  assert.equal((await head('GET', `/api/projects/${theirs.body.project.id}/owner-requests`)).body.length, 0);
+  const spare = theirs.body.tasks.find((x: any) => x.kind === 'milestone' && !x.systemKey) ?? theirs.body.tasks.find((x: any) => x.name === 'My other team');
+  assert.equal((await head('PATCH', `/api/tasks/${spare.id}`, { assigneeId: away.body.id })).status, 200, 'and in the plan afterwards');
+  assert.equal((await owner('PATCH', `/api/departments/${far.body.id}`, { headUserId: null })).status, 200);
+  // The PMO gives work to anyone.
+  const pmoGives = await owner('POST', '/api/projects', { ...base, name: 'Given by the PMO', tasks: [{ name: 'Anyone', startDate: sun, endDate: sun, assigneeId: away.body.id }] });
+  assert.equal(pmoGives.status, 201, JSON.stringify(pmoGives.body));
+  assert.equal(pmoGives.body.tasks.find((x: any) => x.name === 'Anyone').assigneeId, away.body.id);
 
   // The form as far as it was typed is kept with the draft, a line still lacking its name included.
   const draft = await owner('POST', '/api/project-drafts', { name: 'Half planned', plan: [{ kind: 'task', name: 'First', startDate: sun, endDate: addDays(sun, 2), assigneeId: ids.member }, { kind: 'milestone', name: '', startDate: '', endDate: '' }], secret: true });

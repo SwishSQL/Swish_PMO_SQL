@@ -142,6 +142,15 @@ export function splitPlan(rows: PlanRow[] | undefined, startDate: string, endDat
   };
 }
 
+/**
+ * Whether someone gives a person work directly, or has to ask that person's department head first. Directly: the PMO
+ * to anyone; anyone to the people of the project's own department, to the people of a department they head
+ * themself, and to someone with no department (there is no head to ask).
+ */
+export function givesDirectly(giver: { id: number; pmo: boolean }, projectDepartmentId: number | null, theirs: { id: number; headUserId: number | null } | null): boolean {
+  return giver.pmo || !theirs || theirs.id === projectDepartmentId || theirs.headUserId === giver.id;
+}
+
 const isoOf = (v: unknown) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : '');
 
 /** The tasks something was written on; an empty line of the form counts for nothing. */

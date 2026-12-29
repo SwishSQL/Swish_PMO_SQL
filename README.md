@@ -753,6 +753,13 @@ on the project start date. The end date of a task follows its start and duration
 Saturday off, official holidays too). On creation a task goes into the phase its start date falls in, and whoever it
 is given to joins the team as a task assignee. So a task now sits inside a milestone or straight inside a phase.
 
+**Who a task of the work plan is given to.** The list names everyone. The people of the project's department, of a
+department the creator heads themself, and those with no department are given the task at once; so is anyone, by the
+PMO (`givesDirectly` in `shared/stageRequirements.ts`). Anyone else is of another department: the task is created
+with nobody on it and their department head is asked (the PMO where it has no head), as when the project manager asks
+in the plan afterwards (*Owner, Other departments*). The form says so under the task, each head hears once for the
+project, and the task is theirs when the head approves. No table was added: it is the `owner_requests` already there.
+
 **Secret projects.** A project marked secret (when it is created, or later in Details by whoever governs it) needs
 no task: its *Start* and *End* milestones are enough. Whoever runs it, works on it or signs its closure off, the PMO
 and those who see every project read all of it. Anyone else who can open it (the departments it is for, FYI) gets

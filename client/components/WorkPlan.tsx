@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Diamond, ListChecks, LockKey, Plus, Trash } from '@phosphor-icons/react';
-import { END_MILESTONE, START_MILESTONE } from '../../shared/stageRequirements';
+import { END_MILESTONE, START_MILESTONE, givesDirectly } from '../../shared/stageRequirements';
 import type { PlanRow } from '../../shared/stageRequirements';
 import { useApp } from '../lib/app';
 import { useT } from '../lib/i18n';
@@ -44,7 +44,7 @@ interface Props {
   /** The project's dates (Basics): the plan sits inside them. */
   startDate: string;
   endDate: string;
-  /** The department that runs the project: whoever is not the PMO gives work to its people. */
+  /** The department that runs the project: its people are given work directly, another department's through their head. */
   departmentId: number;
 }
 
@@ -52,9 +52,29 @@ export function WorkPlan({ rows, onChange, secret, onSecret, startDate, endDate,
   const { meta, can } = useApp();
   const { t, lang } = useT();
   const cal = useCalendar();
-  const people = meta.users
-    .filter((u) => u.active && (can('projects.edit_all') || u.departmentId == null || u.departmentId === departmentId))
-    .sort((a, b) => a.name.localeCompare(b.name));
+  // Everyone can be named. The people of the project's department (and of a department the creator heads, and those
+  // with no department) are given the task at once; anyone else is asked of their department head when the project is
+  // created, as in the plan afterwards. The PMO gives work to anyone.
+  const pmo = can('projects.edit_all');
+  const giver = { id: meta.me.id, pmo };
+  const active = meta.users.filter((u) => u.active).sort((a, b) => a.name.localeCompare(b.name));
+  const deptOf = (userId: number | null) => meta.departments.find((d) => d.id === meta.users.find((u) => u.id === userId)?.departmentId) ?? null;
+  const deptName = (d: { name: string; nameAr?: string | null }) => (lang === 'ar' && d.nameAr ? d.nameAr : d.name);
+  const direct = (userId: number) => givesDirectly(giver, departmentId || null, deptOf(userId));
+  const own = active.filter((u) => direct(u.id) && (pmo || deptOf(u.id)));
+  const noDept = pmo ? [] : active.filter((u) => !deptOf(u.id));
+  const others = meta.departments
+    .map((d) => ({ d, people: active.filter((u) => u.departmentId === d.id && !direct(u.id)) }))
+    .filter((g) => g.people.length > 0)
+    .sort((a, b) => deptName(a.d).localeCompare(deptName(b.d)));
+  /** Who is asked before this person has the task: their department head, or the PMO where there is none. */
+  const asked = (userId: number | null) => {
+    const d = userId && !direct(userId) ? deptOf(userId) : null;
+    if (!d) return null;
+    const who = meta.users.find((u) => u.id === userId)?.name ?? '';
+    const head = meta.users.find((u) => u.id === d.headUserId)?.name;
+    return head ? t('wp_asksHead', { name: who, dept: deptName(d), head }) : t('wp_asksPmo', { name: who, dept: deptName(d) });
+  };
   const set = (i: number, patch: Partial<PlanRow>) => onChange(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
   // The finish of a task that starts on this day and takes this many working days.
   const finish = (start: string, days: number) => (start ? cal.addWorkdays(cal.nextWorkday(start), Math.max(1, days) - 1) : '');
@@ -161,11 +181,31 @@ export function WorkPlan({ rows, onChange, secret, onSecret, startDate, endDate,
                       <span>{t('wp_assign')}</span>
                       <SearchSelect people className="select" value={r.assigneeId ?? ''} onChange={(e) => set(i, { assigneeId: e.target.value ? Number(e.target.value) : null })}>
                         <option value="">{t('unassigned')}</option>
-                        {people.map((u) => (
-                          <option key={u.id} value={u.id}>
-                            {u.name}
-                          </option>
+                        <optgroup label={pmo ? t('op_everyone') : t('op_yourDept')}>
+                          {own.map((u) => (
+                            <option key={u.id} value={u.id}>
+                              {u.name}
+                            </option>
+                          ))}
+                        </optgroup>
+                        {others.map(({ d, people }) => (
+                          <optgroup key={d.id} label={`${deptName(d)} · ${d.headUserId ? t('op_headApproves') : t('op_pmoApproves')}`}>
+                            {people.map((u) => (
+                              <option key={u.id} value={u.id}>
+                                {u.name}
+                              </option>
+                            ))}
+                          </optgroup>
                         ))}
+                        {noDept.length > 0 && (
+                          <optgroup label={t('op_noDept')}>
+                            {noDept.map((u) => (
+                              <option key={u.id} value={u.id}>
+                                {u.name}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
                       </SearchSelect>
                     </label>
                   </div>
@@ -178,6 +218,7 @@ export function WorkPlan({ rows, onChange, secret, onSecret, startDate, endDate,
                   </div>
                 )}
                 {bad && <em className="hint hint-warn">{t('wp_outside', { from: fmtDate(startDate, lang), to: fmtDate(endDate, lang) })}</em>}
+                {r.kind === 'task' && asked(r.assigneeId) && <em className="hint wp-asks">{asked(r.assigneeId)}</em>}
               </div>
             </li>
           );

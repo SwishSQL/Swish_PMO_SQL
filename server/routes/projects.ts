@@ -18,12 +18,13 @@ import { createsCycle } from '../../shared/schedule';
 import { isBaselined, lockedError, pushSuccessors } from '../plan';
 import { addDays, diffDays, todayIso, weekStart } from '../../shared/dates';
 import { PROJECT_PHASES } from '../../shared/phases';
-import { hasBeneficiaries, milestoneDateProblems, missingForCreation, planTasks, riskEntries, RISK_LEVELS } from '../../shared/stageRequirements';
+import { givesDirectly, hasBeneficiaries, milestoneDateProblems, missingForCreation, planTasks, riskEntries, RISK_LEVELS } from '../../shared/stageRequirements';
 import type { PlanTask } from '../../shared/stageRequirements';
 import { dropExtras, keyStakeholderIds, readExtras, rolesToKeep, writeExtras } from '../projectExtras';
 import { assertNotBlocked, releaseDependents, setDependsOn } from '../projectDeps';
 import { planScope } from '../planScope';
 import { dropDraft } from './projectDrafts';
+import { deciders as ownerDeciders } from './owners';
 
 export const projectsRouter = Router();
 
@@ -100,13 +101,17 @@ async function assertChildrenFit(taskId: number, kind: string): Promise<void> {
   }
 }
 
-/** Anyone but the PMO gives work only to people of the project's own department. */
-/** The PMO gives work to anyone; a project manager to their project's department, or someone with no department yet. */
+/**
+ * The PMO gives work to anyone; a project manager to their project's department, to a department they head themself,
+ * or to someone with no department yet (givesDirectly). Anyone else is asked of their department head.
+ */
 async function assertAssignable(req: Request, projectId: number, assigneeId: number | null): Promise<void> {
   if (!assigneeId || can(req, 'projects.edit_all')) return;
   const { rows } = await db.query(
-    `SELECT 1 FROM projects p JOIN users u ON u.id = $2 WHERE p.id = $1 AND (u.department_id = p.department_id OR u.department_id IS NULL)`,
-    [projectId, assigneeId],
+    `SELECT 1 FROM projects p JOIN users u ON u.id = $2
+      WHERE p.id = $1 AND (u.department_id = p.department_id OR u.department_id IS NULL
+            OR EXISTS (SELECT 1 FROM departments d WHERE d.id = u.department_id AND d.head_user_id = $3))`,
+    [projectId, assigneeId, req.user!.id],
   );
   if (!rows.length) throw new HttpError(400, 'Someone of another department: ask their department head (Owner, Other departments).');
 }
@@ -242,17 +247,35 @@ function readPlanTasks(v: unknown, startDate: string, endDate: string): PlanTask
 }
 
 /**
- * Whoever is given a task of the work plan is an active person, and (as for any task) one the creator may give work
- * to: the PMO anyone, everyone else the people of the project's department or someone with no department yet.
+ * Whoever is given a task of the work plan is an active person. Anyone may be named: someone the creator does not
+ * give work to directly is asked of their department head when the project is created (planAsks).
  */
-async function assertPlanPeople(req: Request, departmentId: number, b: any): Promise<void> {
+async function assertPlanPeople(b: any): Promise<void> {
   const ids = [...new Set(planTasks(b.tasks).map((t) => t.assigneeId).filter((x): x is number => x !== null))];
   if (!ids.length) return;
-  const { rows } = await db.query('SELECT id, name, department_id FROM users WHERE active = 1 AND id IN (SELECT CAST(value AS INT) FROM OPENJSON($1))', [ids]);
+  const { rows } = await db.query('SELECT id FROM users WHERE active = 1 AND id IN (SELECT CAST(value AS INT) FROM OPENJSON($1))', [ids]);
   if (rows.length !== ids.length) throw new HttpError(400, 'A task of the work plan is given to someone who has no active account.');
-  if (can(req, 'projects.edit_all')) return;
-  const other = rows.find((u) => u.department_id !== null && u.department_id !== departmentId);
-  if (other) throw new HttpError(400, `${other.name} is in another department: give the task to someone of the project's department, or ask their department head once the project exists.`);
+}
+
+/**
+ * The people of a new project's work plan whose department head is asked first, each with their department: those
+ * the creator does not give work to directly (givesDirectly). Their tasks are created with nobody on them and a
+ * request to the head, exactly as when the project manager asks in the plan afterwards (Owner, Other departments).
+ * The one who runs the project is never asked for: the project is theirs.
+ */
+async function planAsks(actorId: number, departmentId: number, managerId: number, planned: PlanTask[]): Promise<Map<number, number>> {
+  const asks = new Map<number, number>();
+  const ids = [...new Set(planned.map((t) => t.assigneeId).filter((x): x is number => x !== null && x !== managerId))];
+  if (!ids.length) return asks;
+  const { rows: pmo } = await db.query(`SELECT 1 AS yes FROM users u WHERE u.id = $1 AND ${hasPermSql('u', 'projects.edit_all')}`, [actorId]);
+  const giver = { id: actorId, pmo: pmo.length > 0 };
+  const { rows } = await db.query(
+    `SELECT u.id, u.department_id, d.head_user_id FROM users u JOIN departments d ON d.id = u.department_id
+      WHERE u.id IN (SELECT CAST(value AS INT) FROM OPENJSON($1))`,
+    [ids],
+  );
+  for (const u of rows) if (!givesDirectly(giver, departmentId, { id: u.department_id, headUserId: u.head_user_id })) asks.set(u.id, u.department_id);
+  return asks;
 }
 
 /** Those of these people who can open the project: a notice about one they cannot open would lead nowhere. */
@@ -312,6 +335,9 @@ export async function createProject(n: NewProject): Promise<number> {
   const secret = b.secret === true;
   const pmTarget = optStr(b.pmTarget, 'Project manager target', 2000);
   const signers = await readSigners(b);
+  const asks = await planAsks(actor.id, departmentId, managerId, planned);
+  // The tasks that wait for a department head, to tell each head once after the project exists.
+  const asked: { taskId: number; name: string; departmentId: number }[] = [];
   const id = await db.tx(async (q) => {
     if (n.before) await n.before(q);
     const code = await nextProjectCode(q);
@@ -424,12 +450,18 @@ export async function createProject(n: NewProject): Promise<number> {
           [projectId, phaseFor(it.m.phase, it.at), str(it.m.name, 'Milestone name', 160), it.at, (sort += 10)],
         );
       } else if (it.t) {
-        // A task sits in the phase its start falls in; whoever it is given to joins the team for it.
-        await q.query(
-          `INSERT INTO tasks (project_id, parent_id, kind, name, start_date, end_date, assignee_id, sort) VALUES ($1, $2, 'task', $3, $4, $5, $6, $7)`,
-          [projectId, phaseFor(undefined, it.t.startDate), it.t.name, it.t.startDate, it.t.endDate, it.t.assigneeId, (sort += 10)],
+        // A task sits in the phase its start falls in; whoever it is given to joins the team for it. Someone whose
+        // department head is asked first has it once the head approves: until then nobody is on it.
+        const ask = it.t.assigneeId ? asks.get(it.t.assigneeId) : undefined;
+        const { rows: made } = await q.query(
+          `INSERT INTO tasks (project_id, parent_id, kind, name, start_date, end_date, assignee_id, sort) OUTPUT INSERTED.id VALUES ($1, $2, 'task', $3, $4, $5, $6, $7)`,
+          [projectId, phaseFor(undefined, it.t.startDate), it.t.name, it.t.startDate, it.t.endDate, ask ? null : it.t.assigneeId, (sort += 10)],
         );
-        if (it.t.assigneeId && it.t.assigneeId !== managerId) await joinAsAssignee(q, projectId, it.t.assigneeId);
+        if (ask) {
+          await q.query(`INSERT INTO owner_requests (task_id, department_id, user_id, requested_by) VALUES ($1, $2, $3, $4)`, [made[0].id, ask, it.t.assigneeId, actor.id]);
+          await logActivity(q, projectId, actor.id, 'owner.requested', { taskId: made[0].id, name: it.t.name, departmentId: ask, userId: it.t.assigneeId });
+          asked.push({ taskId: made[0].id, name: it.t.name, departmentId: ask });
+        } else if (it.t.assigneeId && it.t.assigneeId !== managerId) await joinAsAssignee(q, projectId, it.t.assigneeId);
       }
     }
     await resync(q, projectId);
@@ -446,12 +478,19 @@ export async function createProject(n: NewProject): Promise<number> {
   const named = new Set(await accountsNamed(db, String(b.stakeholders ?? '').split(/\s*[,،\n]\s*/).filter(Boolean)));
   // Whoever was given tasks of the work plan hears of them once (the first, and how many more), not of the team.
   const given = new Map<number, string[]>();
-  for (const t of planned) if (t.assigneeId) given.set(t.assigneeId, [...(given.get(t.assigneeId) ?? []), t.name]);
+  for (const t of planned) if (t.assigneeId && !asks.has(t.assigneeId)) given.set(t.assigneeId, [...(given.get(t.assigneeId) ?? []), t.name]);
   const others = team.map((r) => r.user_id as number).filter((u) => u !== ownerId && !named.has(u) && !given.has(u));
   await notify(db, await whoSees(id, others), { kind: 'team.added', projectId: id, data: { project: name, by: actor.name } }, actor.id);
   for (const [userId, names] of given) {
     const { rows: first } = await db.query(`SELECT TOP (1) id FROM tasks WHERE project_id = $1 AND assignee_id = $2 AND kind = 'task' ORDER BY start_date, sort`, [id, userId]);
     await notify(db, [userId], { kind: 'task.assigned', projectId: id, taskId: first[0]?.id ?? null, data: { name: names.length > 1 ? `${names[0]} (+${names.length - 1})` : names[0], by: actor.name } }, actor.id);
+  }
+  // Each department head asked for their people hears once: the first task, and how many more wait with it.
+  for (const dept of new Set(asked.map((a) => a.departmentId))) {
+    const list = asked.filter((a) => a.departmentId === dept);
+    const { rows: d } = await db.query('SELECT head_user_id FROM departments WHERE id = $1', [dept]);
+    const to = await ownerDeciders({ new_email: null, head_user_id: d[0]?.head_user_id ?? null });
+    await notify(db, to, { kind: 'owner.requested', projectId: id, taskId: list[0].taskId, data: { name: list.length > 1 ? `${list[0].name} (+${list.length - 1})` : list[0].name, project: name, by: actor.name } }, actor.id);
   }
   if (n.depHead && !team.some((r) => r.user_id === n.depHead)) {
     await notify(db, [n.depHead], { kind: 'project.assigned', projectId: id, data: { project: name, by: actor.name } }, actor.id);
@@ -518,7 +557,7 @@ projectsRouter.post(
       const managerId = optInt(b.managerId, 'Project manager') ?? me;
       await assertCanOwn(managerId, me);
       assertComplete(b);
-      await assertPlanPeople(req, departmentId, b);
+      await assertPlanPeople(b);
       if (!pmo) {
         const { rows: dup } = await db.query("SELECT 1 FROM project_requests WHERE status = 'pending' AND lower(name) = lower($1) AND dimension_id = $2", [name, programId]);
         if (dup.length) throw new HttpError(409, 'A request for a project with this name is already waiting for the PMO in this program.');
@@ -567,7 +606,7 @@ projectsRouter.post(
     const runs = can(req, 'projects.edit_all') || can(req, 'projects.edit_own');
     const managerId = fromPlan ? me : optInt(b.managerId, 'Project manager') ?? assigned ?? (runs ? me : (dep[0].head_user_id ?? me));
     assertComplete(b);
-    await assertPlanPeople(req, departmentId, b);
+    await assertPlanPeople(b);
     if (planInitiative && !fromPlan) {
       // Starting a plan project: only within this person's portfolios, programs and department; a project
       // manager may start any one nobody has started yet (checked above).
