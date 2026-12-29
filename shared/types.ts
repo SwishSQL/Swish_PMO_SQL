@@ -864,8 +864,14 @@ export interface MyAction {
   kind: 'escalation' | 'date_change' | 'change_request' | 'closure' | 'baseline' | 'due' | 'no_owner' | 'owner_request' | 'project_request' | 'can_start' | 'mention' | 'note';
   projectId: number;
   projectCode: string;
+  /** The project's name, when the title is something else (a task, a request). */
+  projectName?: string;
   taskId?: number;
   title: string;
+  /** What was written with it: the note of an escalation, the reason of a date move. */
+  detail?: string;
+  /** An escalation: who the task is given to. */
+  owner?: string;
   level?: number;
   /** Working days the escalation has waited. */
   days?: number;

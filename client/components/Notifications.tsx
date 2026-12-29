@@ -16,6 +16,7 @@ export interface Notification {
   kind: string;
   projectId: number | null;
   projectCode: string | null;
+  projectName?: string | null;
   taskId: number | null;
   data: Record<string, any>;
   createdAt: string;
@@ -117,6 +118,12 @@ function NotificationsDrawer({ onClose, onCount }: { onClose: () => void; onCoun
     window.location.hash = link(n);
   };
 
+  // The project named under a notification is a way in of its own: it opens the project, whatever the notice is.
+  const leave = (n: Notification) => {
+    if (!n.read) void markRead([n.id]).catch(() => undefined);
+    onClose();
+  };
+
   const unread = list?.filter((n) => !n.read).length ?? 0;
   return (
     <Drawer onClose={onClose} label={t('notifications')}>
@@ -151,18 +158,33 @@ function NotificationsDrawer({ onClose, onCount }: { onClose: () => void; onCoun
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: 0.3, delay: Math.min(i, 10) * 0.03, ease: EASE_OUT }}
               >
-                <button className={`notif ${n.read ? '' : 'unread'}`} onClick={() => open(n)}>
-                  <span className={`notif-icon k-${n.kind.split('.')[0]}`} aria-hidden>
-                    {icon(n.kind)}
-                  </span>
-                  <span className="notif-body">
-                    <span>{text(n, t, lang)}</span>
-                    <span className="muted notif-meta">
-                      {n.projectCode ? `${n.projectCode} · ` : ''}
-                      {fmtDateTime(n.createdAt, lang)}
+                <div className={`notif ${n.read ? '' : 'unread'}`}>
+                  <button className="notif-main" onClick={() => open(n)}>
+                    <span className={`notif-icon k-${n.kind.split('.')[0]}`} aria-hidden>
+                      {icon(n.kind)}
                     </span>
+                    <span className="notif-body">
+                      <span>{text(n, t, lang)}</span>
+                      {detail(n) && (
+                        <span className="notif-detail" dir="auto">
+                          {detail(n)}
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                  <span className="muted notif-meta">
+                    {n.projectId && n.projectCode && (
+                      <>
+                        <a href={`#/projects/${n.projectId}/plan`} onClick={() => leave(n)} title={t('openProject')}>
+                          <span className="code">{n.projectCode}</span>
+                          {n.projectName ? <span dir="auto">{n.projectName}</span> : null}
+                        </a>
+                        {' · '}
+                      </>
+                    )}
+                    {fmtDateTime(n.createdAt, lang)}
                   </span>
-                </button>
+                </div>
               </motion.li>
             ))}
           </ul>
@@ -204,6 +226,17 @@ export function link(n: Notification): string {
   if (n.projectId && n.taskId) return `#/projects/${n.projectId}/plan?task=${n.taskId}`;
   if (n.projectId) return `#/projects/${n.projectId}/plan`;
   return '#/dashboard';
+}
+
+/** The kinds whose one line leaves out what was written with them (a note, a reason). */
+const WITH_DETAIL = new Set(['escalation.raised', 'change.pending', 'change.decided', 'closure.requested', 'closure.signoff', 'closure.decided']);
+
+/** What was written with the notice, shown under its line: why it was escalated, why it was refused. */
+export function detail(n: Notification): string | null {
+  if (!WITH_DETAIL.has(n.kind)) return null;
+  const d: Record<string, any> = n.data ?? {};
+  const s = String(d.note ?? d.reason ?? '').trim();
+  return s || null;
 }
 
 type T = ReturnType<typeof useT>['t'];

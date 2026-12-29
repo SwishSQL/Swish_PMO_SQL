@@ -152,10 +152,14 @@ export function FollowUp() {
               {rows.map((r) => (
                 <tr key={`${r.kind}:${r.id}`} className={r.state === 'escalated' || r.state === 'final' ? 'fu-row-raised' : ''}>
                   <td>
-                    <span className="code">{r.code}</span> <span dir="auto">{r.title}</span>
+                    <a className="fu-link" href={href(r, r.kind)}>
+                      <span className="code">{r.code}</span> <span dir="auto">{r.title}</span>
+                    </a>
                   </td>
                   <td>
-                    <span className="code">{r.projectCode}</span> <span dir="auto">{r.projectName}</span>
+                    <a className="fu-link" href={`#/projects/${r.projectId}/plan`}>
+                      <span className="code">{r.projectCode}</span> <span dir="auto">{r.projectName}</span>
+                    </a>
                   </td>
                   <td>
                     {r.requestedByName ?? '-'}
@@ -220,13 +224,17 @@ function EscalationTable({ rows, sla }: { rows: FollowUpEscalation[]; sla: Reque
         {rows.map((e) => (
           <tr key={e.id} className={e.days >= sla.escalate ? 'fu-row-raised' : ''}>
             <td>
-              <span className="code">{e.taskCode}</span> <span dir="auto">{e.taskName}</span>
+              <a className="fu-link" href={`#/projects/${e.projectId}/plan?task=${e.taskId}`}>
+                <span className="code">{e.taskCode}</span> <span dir="auto">{e.taskName}</span>
+              </a>
               <div className="muted" style={{ fontSize: 12 }}>
                 {t('fu_due', { d: fmtDate(e.dueDate, lang, true) })}
               </div>
             </td>
             <td>
-              <span className="code">{e.projectCode}</span> <span dir="auto">{e.projectName}</span>
+              <a className="fu-link" href={`#/projects/${e.projectId}/plan`}>
+                <span className="code">{e.projectCode}</span> <span dir="auto">{e.projectName}</span>
+              </a>
             </td>
             <td>
               <strong>{t('fu_level', { n: e.level })}</strong> · {e.toName}

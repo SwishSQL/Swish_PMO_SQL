@@ -2833,6 +2833,20 @@ test('"Needs your action" lists an escalation for the person it reached, and nob
   assert.ok(mine.some((a: any) => a.kind === 'escalation' && a.taskId === ms.id && a.level === 1), 'the project manager is asked to act');
   const theirs = (await member('GET', '/api/my-actions')).body;
   assert.ok(!theirs.some((a: any) => a.kind === 'escalation' && a.taskId === ms.id), 'not someone else');
+
+  // It says enough to be judged before it is opened: why, by whom, on which project, and when the item is due.
+  const esc = mine.find((a: any) => a.kind === 'escalation' && a.taskId === ms.id);
+  assert.equal(esc.detail, 'Blocked', 'the note written with it');
+  assert.equal(esc.projectName, 'Action project');
+  assert.equal(esc.projectCode, mk.body.project.code);
+  assert.equal(esc.date, addDays(sun, 5), 'the due date of the item');
+  assert.equal(esc.by, (await owner('GET', '/api/meta')).body.me.name, 'who raised it');
+  // The notification carries the same, with the project to open from it.
+  const note = (await pm('GET', '/api/notifications')).body.find((n: any) => n.kind === 'escalation.raised' && n.taskId === ms.id);
+  assert.ok(note, 'the project manager is told');
+  assert.equal(note.data.note, 'Blocked');
+  assert.equal(note.projectId, mk.body.project.id);
+  assert.equal(note.projectName, 'Action project');
 });
 
 test('the weekly stand-up list is for project managers and the PMO, not team members', async () => {
