@@ -3,6 +3,7 @@ import type { OwnerRequest, StaffMember, Task, User } from '../../shared/types';
 import { api } from '../api';
 import { useApp, useLoad, useToast } from '../lib/app';
 import { useT } from '../lib/i18n';
+import { givesDirectly } from '../../shared/stageRequirements';
 import { SearchSelect } from './SearchSelect';
 
 // The owner of a milestone, for whoever runs the project. People of the project's department are given it at once;
@@ -38,7 +39,13 @@ export function OwnerPicker({
   const { data: staff } = useLoad(() => (adding ? api.get<Pick<StaffMember, 'id' | 'name' | 'email' | 'departmentId' | 'position'>[]>('/api/staff/lookup') : Promise.resolve(null)), [adding]);
   const pmo = can('projects.edit_all');
   const active = users.filter((u) => u.active);
-  const ownDept = active.filter((u) => pmo || u.departmentId === departmentId || u.id === task.assigneeId);
+  // Given at once: the project's department, and a department this person heads themself (they would be the one asked).
+  const giver = { id: meta.me.id, pmo };
+  const mine = (id: number | null) => {
+    const d = meta.departments.find((x) => x.id === id);
+    return !!d && givesDirectly(giver, departmentId, d);
+  };
+  const ownDept = active.filter((u) => pmo || mine(u.departmentId) || u.id === task.assigneeId);
   const deptName = (id: number) => {
     const d = meta.departments.find((x) => x.id === id);
     return d ? (lang === 'ar' && d.nameAr ? d.nameAr : d.name) : '';
@@ -46,7 +53,7 @@ export function OwnerPicker({
   const others = pmo
     ? []
     : meta.departments
-        .filter((d) => d.id !== departmentId)
+        .filter((d) => !mine(d.id))
         .map((d) => ({ d, people: active.filter((u) => u.departmentId === d.id) }))
         .sort((a, b) => deptName(a.d.id).localeCompare(deptName(b.d.id)));
   // Someone with no department yet (just joined): never hidden, and given directly, as there is no head to ask.

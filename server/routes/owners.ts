@@ -55,7 +55,7 @@ function decides(req: Request, r: any): boolean {
   return r.head_user_id === req.user!.id || (!r.head_user_id && can(req, 'projects.edit_all'));
 }
 
-async function deciders(r: { new_email: string | null; head_user_id: number | null }): Promise<number[]> {
+export async function deciders(r: { new_email: string | null; head_user_id: number | null }): Promise<number[]> {
   if (!r.new_email && r.head_user_id) return [r.head_user_id];
   const { rows } = r.new_email
     ? await db.query(`SELECT id, email, is_system_admin FROM users WHERE active = 1`).then((x) => ({ rows: x.rows.filter((u) => u.is_system_admin || isOwner(u.email)) }))
