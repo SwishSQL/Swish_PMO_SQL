@@ -23,7 +23,9 @@ import type { PlanTask } from '../../shared/stageRequirements';
 import { dropExtras, keyStakeholderIds, readExtras, rolesToKeep, writeExtras } from '../projectExtras';
 import { assertNotBlocked, releaseDependents, setDependsOn } from '../projectDeps';
 import { planScope } from '../planScope';
-import { dropDraft } from './projectDrafts';
+import { dropDraft, sendToPmo } from './projectDrafts';
+import { chainOf, programInfo, tellApprovers, waitsFor } from '../projectApproval';
+import { waitsAt } from '../../shared/approvals';
 import { deciders as ownerDeciders } from './owners';
 
 export const projectsRouter = Router();
@@ -534,87 +536,109 @@ projectsRouter.post(
     const draftId = optInt(fromDraft, 'Draft');
     const after = (q: Queryable) => dropDraft(q, draftId, me);
 
-    // From a program's page: its manager (or its portfolio's) asks, and the PMO approves before the project exists.
-    // The PMO creating it there makes it at once. Either way it sits in that program: under the plan project
-    // chosen, or as a project of its own.
+    // A new project is accepted before it exists (shared/approvals.ts). Under the transformation plan: by its
+    // program's manager, then its portfolio's, then the PMO. Outside the plan: by the PMO alone. Until then it is a
+    // request and shows nowhere as a project. Who may ask is what it always was, and is checked first.
     const programId = optInt(b.programId, 'Program');
+    const pmo = can(req, 'projects.edit_all');
+    let managerId: number;
+    let fromPlan = false;
+    // The plan project is one nobody has started, and stays this request's until it is decided.
+    let claims = false;
     if (programId) {
-      const { rows: pg } = await db.query(
-        'SELECT d.id, d.name, d.manager_user_id, c.manager_user_id AS portfolio_manager FROM dimensions d JOIN capabilities c ON c.id = d.capability_id WHERE d.id = $1',
-        [programId],
-      );
-      if (!pg[0]) throw new HttpError(400, 'That program does not exist.');
-      const pmo = can(req, 'projects.edit_all');
-      if (!pmo && pg[0].manager_user_id !== me && pg[0].portfolio_manager !== me) {
+      // From a program's page: the PMO, its manager or its portfolio's. It sits in that program: under the plan
+      // project chosen, or as a project of its own.
+      const pg = await programInfo(programId);
+      if (!pg) throw new HttpError(400, 'That program does not exist.');
+      if (!pmo && pg.managerId !== me && pg.portfolioManagerId !== me) {
         throw new HttpError(403, 'Only the PMO, or the manager of this program or its portfolio, creates a project under it.');
       }
       if (planInitiative) {
         const { rows: it } = await db.query('SELECT dimension_id FROM initiatives WHERE id = $1', [planInitiative]);
         if (!it[0] || it[0].dimension_id !== programId) throw new HttpError(400, 'That plan project is not in this program.');
         if (!(await planNotStarted(planInitiative))) throw new HttpError(409, 'That plan project has already been started.');
+        claims = true;
       }
       // The project manager is optional: the program manager themself, or someone who can run a project.
-      const managerId = optInt(b.managerId, 'Project manager') ?? me;
+      managerId = optInt(b.managerId, 'Project manager') ?? me;
       await assertCanOwn(managerId, me);
       assertComplete(b);
       await assertPlanPeople(b);
-      if (!pmo) {
-        const { rows: dup } = await db.query("SELECT 1 FROM project_requests WHERE status = 'pending' AND lower(name) = lower($1) AND dimension_id = $2", [name, programId]);
-        if (dup.length) throw new HttpError(409, 'A request for a project with this name is already waiting for the PMO in this program.');
-        const made = await db.tx(async (q) => {
-          const { rows } = await q.query(
-            `INSERT INTO project_requests (dimension_id, initiative_id, name, body, requested_by) OUTPUT INSERTED.id VALUES ($1, $2, $3, $4, $5)`,
-            [programId, planInitiative ?? null, name, JSON.stringify({ ...asked, managerId }), me],
-          );
-          await after(q);
-          return rows;
-        });
-        await logActivity(db, null, me, 'project.requested', { requestId: made[0].id, name, programId });
-        await notify(db, await pmoIds(), { kind: 'project.request', data: { name, program: pg[0].name, by: req.user!.name, requestId: made[0].id } }, me);
-        return void res.status(202).json({ requested: true, id: made[0].id });
+    } else {
+      // Only a department head starts projects, in the departments they head. The company owner starts one in
+      // any department, which hands it to that department's head. The PMO can do either.
+      const mayStart = pmo || can(req, 'projects.assign') || (can(req, 'projects.create') && dep[0].head_user_id === me);
+      // A project manager starts a plan project nobody has started yet, in any department, and runs it.
+      fromPlan = !mayStart && can(req, 'projects.start_plan');
+      // Someone who is both (a department head who is also a project manager) loses nothing by it: a plan project
+      // their own role does not reach is theirs to start as a project manager would, running it themselves.
+      if (mayStart && planInitiative && can(req, 'projects.start_plan') && (optInt(b.managerId, 'Project manager') ?? me) === me) {
+        const scope = await planScope(req);
+        if (scope && !scope.has(planInitiative)) fromPlan = true;
       }
-      const id = await createProject({ b, name, startDate, endDate, departmentId, depHead: dep[0].head_user_id, managerId, initiativeId: planInitiative ?? null, dimensionId: planInitiative ? null : programId, actor: req.user!, fromPlan: false, after });
-      return void res.status(201).json(await loadDetail(id));
+      // A plan project given to a project manager is started by them (or by the PMO, the department head...), not another.
+      const assigned = planInitiative ? ((await db.query('SELECT manager_user_id FROM initiatives WHERE id = $1', [planInitiative])).rows[0]?.manager_user_id ?? null) : null;
+      if (fromPlan) {
+        if (!planInitiative) throw new HttpError(403, 'A project manager starts a project from the plan: choose the plan project it delivers.');
+        if (!(await planNotStarted(planInitiative))) throw new HttpError(409, 'That plan project has already been started, or it is not on the plan.');
+        if (assigned && assigned !== me) throw new HttpError(403, 'This plan project is given to another project manager to start. Ask the PMO.');
+        claims = true;
+      } else if (!mayStart) {
+        throw new HttpError(403, 'Only the head of a department starts a project, and only in their own department. Ask the department head, or the company owner.');
+      }
+      // The project manager is whoever the creator names; failing that the one the plan project was given to, and
+      // otherwise the creator: whoever starts a project runs it unless they say who does. Someone who may start one
+      // but run none (the company owner, who changes nothing) hands it to the department's head.
+      const runs = pmo || can(req, 'projects.edit_own');
+      managerId = fromPlan ? me : optInt(b.managerId, 'Project manager') ?? assigned ?? (runs ? me : (dep[0].head_user_id ?? me));
+      assertComplete(b);
+      await assertPlanPeople(b);
+      if (planInitiative && !fromPlan) {
+        // Starting a plan project: only within this person's portfolios, programs and department; a project
+        // manager may start any one nobody has started yet (checked above).
+        const scope = await planScope(req);
+        if (scope && !scope.has(planInitiative)) throw new HttpError(403, 'That plan project is outside your portfolios, programs and department: ask the PMO or its program manager.');
+      }
+    }
+    const create = () =>
+      createProject({ b, name, startDate, endDate, departmentId, depHead: dep[0].head_user_id, managerId, initiativeId: planInitiative ?? null, dimensionId: planInitiative ? null : programId ?? null, actor: req.user!, fromPlan, after });
+
+    // Under the plan: the program it sits in, through its plan project when it delivers one.
+    const underProgram = programId ?? (planInitiative ? ((await db.query('SELECT dimension_id FROM initiatives WHERE id = $1', [planInitiative])).rows[0]?.dimension_id ?? null) : null);
+    if (planInitiative && !underProgram) throw new HttpError(400, 'That plan project does not exist.');
+
+    if (!underProgram) {
+      // Outside the plan the PMO alone accepts it: its own project exists at once.
+      if (pmo) return void res.status(201).json(await loadDetail(await create()));
+      const sent = await db.tx((q) => sendToPmo(q, { draftId, userId: me, name, payload: { ...asked, managerId } }));
+      await logActivity(db, null, me, 'project.requested', { draftId: sent, name });
+      await tellApprovers(chainOf(me, { managerId: null, portfolioManagerId: null }, []), 'pmo', { id: sent, source: 'direct', name, program: null, dimensionId: null, by: req.user!.name, byId: me });
+      return void res.status(202).json({ requested: true, id: sent, source: 'direct', waitsAt: 'pmo', waitsFor: null });
     }
 
-    // Only a department head starts projects, in the departments they head. The company owner starts one in
-    // any department, which hands it to that department's head. The PMO can do either.
-    const mayStart =
-      can(req, 'projects.edit_all') ||
-      can(req, 'projects.assign') ||
-      (can(req, 'projects.create') && dep[0].head_user_id === me);
-    // A project manager starts a plan project nobody has started yet, in any department, and runs it.
-    let fromPlan = !mayStart && can(req, 'projects.start_plan');
-    // Someone who is both (a department head who is also a project manager) loses nothing by it: a plan project
-    // their own role does not reach is theirs to start as a project manager would, running it themselves.
-    if (mayStart && planInitiative && can(req, 'projects.start_plan') && (optInt(b.managerId, 'Project manager') ?? me) === me) {
-      const scope = await planScope(req);
-      if (scope && !scope.has(planInitiative)) fromPlan = true;
+    const program = await programInfo(underProgram);
+    if (!program) throw new HttpError(400, 'That program does not exist.');
+    const chain = chainOf(me, program, []);
+    const step = waitsAt(chain);
+    // The PMO's own project, with no manager of the program or the portfolio to ask, exists at once.
+    if (step === 'pmo' && pmo) return void res.status(201).json(await loadDetail(await create()));
+    const { rows: dup } = await db.query("SELECT 1 FROM project_requests WHERE status = 'pending' AND lower(name) = lower($1) AND dimension_id = $2", [name, underProgram]);
+    if (dup.length) throw new HttpError(409, 'A request for a project with this name is already waiting in this program.');
+    if (claims) {
+      const { rows: asked2 } = await db.query("SELECT 1 FROM project_requests WHERE status = 'pending' AND initiative_id = $1", [planInitiative]);
+      if (asked2.length) throw new HttpError(409, 'That plan project has already been asked for, and the request is waiting.');
     }
-    // A plan project given to a project manager is started by them (or by the PMO, the department head...), not another.
-    const assigned = planInitiative ? ((await db.query('SELECT manager_user_id FROM initiatives WHERE id = $1', [planInitiative])).rows[0]?.manager_user_id ?? null) : null;
-    if (fromPlan) {
-      if (!planInitiative) throw new HttpError(403, 'A project manager starts a project from the plan: choose the plan project it delivers.');
-      if (!(await planNotStarted(planInitiative))) throw new HttpError(409, 'That plan project has already been started, or it is not on the plan.');
-      if (assigned && assigned !== me) throw new HttpError(403, 'This plan project is given to another project manager to start. Ask the PMO.');
-    } else if (!mayStart) {
-      throw new HttpError(403, 'Only the head of a department starts a project, and only in their own department. Ask the department head, or the company owner.');
-    }
-    // The project manager is whoever the creator names; failing that the one the plan project was given to, and
-    // otherwise the creator: whoever starts a project runs it unless they say who does. Someone who may start one
-    // but run none (the company owner, who changes nothing) hands it to the department's head.
-    const runs = can(req, 'projects.edit_all') || can(req, 'projects.edit_own');
-    const managerId = fromPlan ? me : optInt(b.managerId, 'Project manager') ?? assigned ?? (runs ? me : (dep[0].head_user_id ?? me));
-    assertComplete(b);
-    await assertPlanPeople(b);
-    if (planInitiative && !fromPlan) {
-      // Starting a plan project: only within this person's portfolios, programs and department; a project
-      // manager may start any one nobody has started yet (checked above).
-      const scope = await planScope(req);
-      if (scope && !scope.has(planInitiative)) throw new HttpError(403, 'That plan project is outside your portfolios, programs and department: ask the PMO or its program manager.');
-    }
-    const id = await createProject({ b, name, startDate, endDate, departmentId, depHead: dep[0].head_user_id, managerId, initiativeId: planInitiative ?? null, dimensionId: null, actor: req.user!, fromPlan, after });
-    res.status(201).json(await loadDetail(id));
+    const made = await db.tx(async (q) => {
+      const { rows } = await q.query(
+        `INSERT INTO project_requests (dimension_id, initiative_id, name, body, requested_by) OUTPUT INSERTED.id VALUES ($1, $2, $3, $4, $5)`,
+        [underProgram, planInitiative ?? null, name, JSON.stringify({ ...asked, managerId, approvals: [], claims }), me],
+      );
+      await after(q);
+      return rows;
+    });
+    await logActivity(db, null, me, 'project.requested', { requestId: made[0].id, name, programId: underProgram });
+    await tellApprovers(chain, step, { id: made[0].id, source: 'plan', name, program: program.name, dimensionId: underProgram, by: req.user!.name, byId: me });
+    res.status(202).json({ requested: true, id: made[0].id, source: 'plan', waitsAt: step, waitsFor: waitsFor(program, step) });
   }),
 );
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { ArrowRight, CalendarCheck, Clock, CalendarX, FlagCheckered, At, Bell, GitPullRequest, PlayCircle, Siren, UserCircleDashed, UserPlus } from '@phosphor-icons/react';
+import { ArrowRight, CalendarCheck, Clock, CalendarX, FlagCheckered, At, Bell, GitPullRequest, PlayCircle, SealCheck, Siren, UserCircleDashed, UserPlus } from '@phosphor-icons/react';
 import type { MyAction } from '../../shared/types';
 import { api } from '../api';
 import { navigate, useApp } from '../lib/app';
@@ -44,7 +44,7 @@ function writeJson(key: string, value: unknown): void {
 const snoozed = (userId: number) => readJson<Record<string, string>>(snoozeKey(userId), {});
 const today = () => new Date().toISOString().slice(0, 10);
 
-const ICON = { escalation: Siren, date_change: CalendarX, change_request: GitPullRequest, closure: FlagCheckered, baseline: CalendarCheck, due: Clock, no_owner: UserCircleDashed, owner_request: UserPlus, can_start: PlayCircle, mention: At, note: Bell };
+const ICON = { escalation: Siren, date_change: CalendarX, change_request: GitPullRequest, closure: FlagCheckered, baseline: CalendarCheck, due: Clock, no_owner: UserCircleDashed, owner_request: UserPlus, project_request: SealCheck, can_start: PlayCircle, mention: At, note: Bell };
 
 /** A notice in the pop-up, read the way the notification center reads it. */
 function asNote(a: MyAction): Notification {
@@ -65,6 +65,8 @@ function target(a: MyAction): string {
       return `/projects/${a.projectId}/plan?do=baseline`;
     case 'owner_request':
       return '/assignments';
+    case 'project_request':
+      return a.programId ? `/portfolio/d/${a.programId}` : '/follow-up';
     case 'can_start':
       return `/projects/${a.projectId}/plan`;
     case 'mention':
@@ -143,6 +145,8 @@ function useActionText() {
           ? t('act_canStart')
         : a.kind === 'owner_request'
           ? t(a.date === 'new' ? 'act_ownerNew' : 'act_ownerReq')
+        : a.kind === 'project_request'
+          ? t('act_projectRequest', { by: a.by ?? '' })
         : a.kind === 'no_owner'
           ? t('act_noOwner', { n: a.count ?? 0 })
         : a.kind === 'due'

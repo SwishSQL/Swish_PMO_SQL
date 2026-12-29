@@ -89,7 +89,7 @@ export async function notify(q: Queryable, userIds: (number | null | undefined)[
 }
 
 /** What is also sent by email: work given to someone, and what waits for their decision. */
-const EMAILED = new Set<NotificationKind>(['task.assigned', 'project.owner', 'project.assigned', 'deadline.pending', 'closure.requested', 'closure.signoff', 'change.pending', 'plan.start', 'request.reminder', 'request.escalated']);
+const EMAILED = new Set<NotificationKind>(['task.assigned', 'project.owner', 'project.assigned', 'project.request', 'deadline.pending', 'closure.requested', 'closure.signoff', 'change.pending', 'plan.start', 'request.reminder', 'request.escalated']);
 
 /**
  * Email the same news to the people who have not switched it off. It never holds up or fails the request that
@@ -104,17 +104,19 @@ async function emailNote(ids: number[], note: Note): Promise<void> {
     if (!people.length) return;
     const { rows: pr } = note.projectId ? await db.query('SELECT code, name FROM projects WHERE id = $1', [note.projectId]) : { rows: [] as any[] };
     const base = appBase();
-    const url = base && note.kind === 'plan.start' ? `${base}/#/portfolio/d/${note.data.dimensionId}` : base && note.projectId ? `${base}/#/projects/${note.projectId}/${note.kind.startsWith('change.') || note.data.what === 'change' ? 'changes' : `plan${note.taskId ? `?task=${note.taskId}` : ''}`}` : '';
+    // A new project to accept: on its program's page for the managers, on Follow-up for the PMO.
+    const url = base && note.kind === 'project.request' ? (note.data.step !== 'pmo' && note.data.dimensionId ? `${base}/#/portfolio/d/${note.data.dimensionId}` : `${base}/#/follow-up`) : base && note.kind === 'plan.start' ? `${base}/#/portfolio/d/${note.data.dimensionId}` : base && note.projectId ? `${base}/#/projects/${note.projectId}/${note.kind.startsWith('change.') || note.data.what === 'change' ? 'changes' : `plan${note.taskId ? `?task=${note.taskId}` : ''}`}` : '';
     const d = note.data;
     for (const p of people) {
       const common = { who: p.name as string, by: String(d.by ?? ''), code: String(pr[0]?.code ?? ''), url };
       const mail = note.kind === 'request.reminder' || note.kind === 'request.escalated'
         ? requestEmail({ ...common, kind: note.kind, what: String(d.what ?? ''), name: String(d.name ?? ''), project: String(d.project ?? ''), days: Number(d.days ?? 0), step: String(d.step ?? ''), to: String(d.to ?? ''), waitingFor: String(d.waitingFor ?? '') }) :
-        note.kind === 'deadline.pending' || note.kind === 'closure.requested' || note.kind === 'closure.signoff' || note.kind === 'change.pending'
+        note.kind === 'deadline.pending' || note.kind === 'closure.requested' || note.kind === 'closure.signoff' || note.kind === 'change.pending' || note.kind === 'project.request'
           ? eventEmail(note.kind, {
               ...common,
-              // A closure note carries the project's name in "name"; a deadline note carries the task's.
-              project: String(note.kind === 'closure.requested' || note.kind === 'closure.signoff' ? (d.name ?? pr[0]?.name ?? '') : (d.project ?? pr[0]?.name ?? '')),
+              // A closure note carries the project's name in "name"; a deadline note carries the task's. A new
+              // project to accept has no project yet: "project" is the program it is asked under, when there is one.
+              project: String(note.kind === 'project.request' ? (d.program ?? '') : note.kind === 'closure.requested' || note.kind === 'closure.signoff' ? (d.name ?? pr[0]?.name ?? '') : (d.project ?? pr[0]?.name ?? '')),
               name: String(d.name ?? ''),
               from: String(d.from ?? ''),
               to: String(d.to ?? ''),

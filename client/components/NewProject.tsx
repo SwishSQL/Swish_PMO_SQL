@@ -133,9 +133,10 @@ function NewProjectForm({
   const { meta, quarterId, canCreateIn, can, userCan } = useApp();
   const { t, lang } = useT();
   const toast = useToast();
-  // From a program's page: in any department, under one of its plan projects or as a project of its own. Its
-  // manager asks and the PMO approves; the PMO creates it at once.
-  const asks = !!program && !can('projects.edit_all');
+  // A new project is accepted before it exists: under the plan by the program's manager, the portfolio's, then the
+  // PMO; outside the plan by the PMO alone. Only the PMO's own is created at once (when no manager is to be asked:
+  // the server says which it was).
+  const asks = !can('projects.edit_all');
   // A project manager (no department to start projects in) starts one from a plan project nobody has started yet,
   // in any department, and runs it.
   const planOnly = !program && !meta.departments.some((d) => canCreateIn(d.id)) && can('projects.start_plan');
@@ -252,11 +253,17 @@ function NewProjectForm({
     setError(null);
     try {
       const draftId = await draft.stop();
-      const detail = await api.post<ProjectDetail | { requested: true; id: number }>('/api/projects', { ...body, ...(draftId ? { draftId } : {}) });
+      const detail = await api.post<ProjectDetail | { requested: true; id: number; waitsFor: string | null }>('/api/projects', { ...body, ...(draftId ? { draftId } : {}) });
       if (!offer) dropBackup(meta.me.id);
+      if ('requested' in detail) {
+        // Not a project yet: it waits for whoever accepts it first.
+        draftsChanged();
+        toast(t('prSentTo', { who: detail.waitsFor ?? t('prPmo') }));
+        (onRequested ?? onClose)();
+        return;
+      }
       if (draftId) draftsChanged();
-      if ('requested' in detail) onRequested?.();
-      else onCreated(detail.project.id);
+      onCreated(detail.project.id);
     } catch (e) {
       draft.goOn();
       setError((e as Error).message);
@@ -305,7 +312,7 @@ function NewProjectForm({
               {t('next')}
             </button>
           ) : (
-            <button className="btn btn-primary" disabled={missing.length > 0 || !basicsOk || busy || draft.saving} onClick={create}>
+            <button className="btn btn-primary" disabled={missing.length > 0 || !basicsOk || busy || draft.saving} title={asks ? t(program || picked ? 'prApprovalHint' : 'prPmoHint') : undefined} onClick={create}>
               {asks ? t('prSend') : t('createProject')}
             </button>
           )}

@@ -6011,6 +6011,18 @@ mark.mention { background: color-mix(in oklab, var(--accent, #0f766e) 16%, trans
 .pr-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .pr-reject { display: flex; gap: 8px; flex: 1 1 100%; }
 .pr-reject .input { flex: 1; }
+/* The way of a request: the steps accepted, the one it waits at, those still to come. */
+.pr-row[data-mine] { background: var(--warn-soft); }
+.pr-steps { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 0; font-size: 12px; }
+.pr-steps li { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-3); }
+.pr-steps li + li::before { content: ''; width: 20px; height: 1px; margin-inline: 8px 2px; background: var(--line-strong); }
+.pr-dot { display: inline-grid; place-items: center; flex: none; width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid var(--line-strong); background: var(--surface); color: #fff; }
+.pr-steps li[data-state='done'] { color: var(--ink-2); }
+.pr-steps li[data-state='done'] .pr-dot { border-color: var(--ok); background: var(--ok); }
+.pr-steps li[data-state='now'] { color: var(--ink); font-weight: 600; }
+.pr-steps li[data-state='now'] .pr-dot { border-color: var(--warn); box-shadow: inset 0 0 0 3px var(--surface), inset 0 0 0 8px var(--warn); }
+.pr-step-name { font-weight: 400; }
+.pr-rejected { font-size: 13px; color: var(--bad); }
 .tag.tag-ok { color: var(--ok); }
 .tag.tag-bad { color: var(--bad); }
 .plan-head-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }

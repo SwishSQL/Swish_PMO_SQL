@@ -6,6 +6,7 @@ import { ladder } from '../escalation';
 import { loadCalendar } from '../calendar';
 import { addDays, todayIso } from '../../shared/dates';
 import type { MyAction } from '../../shared/types';
+import { requestsWaitingFor } from './projectRequests';
 
 // What waits for this person to act on, for the "Needs your action" pop-up: escalations that reached them, date
 // changes and change requests waiting for their decision, closures waiting for the PMO, and plans whose new
@@ -165,6 +166,11 @@ actionsRouter.get(
     for (const a of asks) {
       const mine = a.new_email ? canManageAccounts(req) : a.head_user_id === me || (!a.head_user_id && can(req, 'projects.edit_all'));
       if (mine) out.push({ key: `ownreq:${a.id}`, kind: 'owner_request', projectId: a.project_id, projectCode: a.code, taskId: undefined, title: a.name, date: a.new_email ? 'new' : undefined });
+    }
+
+    // New projects that wait for my acceptance: as the manager of their program or portfolio, or as the PMO.
+    for (const r of await requestsWaitingFor(me, can(req, 'projects.edit_all'))) {
+      out.push({ key: `newproj:${r.source}:${r.id}:${r.waitsAt}`, kind: 'project_request', projectId: 0, projectCode: '', title: r.name, by: r.requestedByName, programId: r.waitsAt !== 'pmo' && r.dimensionId ? r.dimensionId : undefined });
     }
 
     res.json(out);

@@ -195,8 +195,9 @@ function icon(kind: string) {
 export function link(n: Notification): string {
   if (n.kind === 'reminder.daily') return '#/my-work';
   if (n.kind === 'plan.start') return `#/portfolio/d/${(n.data as any)?.dimensionId ?? ''}`;
-  if (n.kind === 'project.request') return '#/follow-up';
-  if (n.kind === 'project.request_decided' && !n.projectId) return `#/portfolio/d/${(n.data as any)?.dimensionId ?? ''}`;
+  // A new project to accept: on its program's page for the managers, on Follow-up for the PMO.
+  if (n.kind === 'project.request') return (n.data as any)?.step && (n.data as any).step !== 'pmo' && (n.data as any)?.dimensionId ? `#/portfolio/d/${(n.data as any).dimensionId}` : '#/follow-up';
+  if (n.kind === 'project.request_decided' && !n.projectId) return (n.data as any)?.dimensionId ? `#/portfolio/d/${(n.data as any).dimensionId}` : '#/portfolio';
   if (n.kind === 'owner.requested') return '#/assignments';
   if (n.kind === 'reminder.weekly') return '#/updates';
   if ((n.kind.startsWith('change.') || (n.kind.startsWith('request.') && (n.data as any)?.what === 'change')) && n.projectId) return `#/projects/${n.projectId}/changes`;
@@ -230,8 +231,9 @@ export function text(n: Notification, t: T, lang: 'en' | 'ar'): string {
     case 'project.assigned':
       return t('n_projectAssigned', { by: d.by, project: d.project });
     case 'project.request':
-      return t('n_projectRequest', { by: d.by, name, program: iso(raw.program) });
+      return raw.program ? t('n_projectRequest', { by: d.by, name, program: iso(raw.program) }) : t('n_projectRequestDirect', { by: d.by, name });
     case 'project.request_decided':
+      if (raw.decision === 'step') return t('n_projectRequestStep', { by: d.by, name, next: raw.nextName ? iso(raw.nextName) : t('prPmo') });
       return t(raw.decision === 'approve' ? 'n_projectRequestApproved' : 'n_projectRequestRejected', { by: d.by, name, reason: d.reason });
     case 'project.plan_started':
       return t('n_planStarted', { by: d.by, project: d.project });
