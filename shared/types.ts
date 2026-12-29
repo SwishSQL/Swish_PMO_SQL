@@ -148,6 +148,17 @@ export interface SavedProjectDraft {
   planProject: string | null;
   program: string | null;
   updatedAt: string;
+  /** Sent to the PMO (a project outside the plan): waiting, or rejected with the reason. null: an ordinary draft. */
+  request?: DraftRequestState | null;
+}
+
+/** Where a draft sent to the PMO stands. */
+export interface DraftRequestState {
+  status: 'pending' | 'rejected';
+  sentAt: string;
+  note: string | null;
+  decidedByName: string | null;
+  decidedAt: string | null;
 }
 
 /** One turn of the assistant: what it says, what it decided itself, the whole draft, and what is still missing. */
@@ -203,15 +214,26 @@ export interface Capability {
   dimensions: Dimension[];
 }
 
-/** A program manager's request for a new project in their program, waiting for (or decided by) the PMO. */
+/**
+ * A new project waiting to be accepted, or decided. Under the plan ('plan'): by its program's manager, then its
+ * portfolio's, then the PMO. Outside the plan ('direct'): by the PMO alone. It is a project only once the PMO accepts.
+ */
 export interface ProjectRequest {
+  /** 'plan': a request of its own. 'direct': kept in the draft of the one who asked (its id is the draft's). */
+  source: 'plan' | 'direct';
   id: number;
-  dimensionId: number;
+  dimensionId: number | null;
   initiativeId: number | null;
   name: string;
-  program: string;
-  portfolio: string;
+  program: string | null;
+  portfolio: string | null;
   planProject: string | null;
+  /** While it waits: at which step, for whom (a name; null for the PMO), and whether that is the person reading. */
+  waitsAt: 'program' | 'portfolio' | 'pmo' | null;
+  waitsFor: string | null;
+  mine: boolean;
+  /** Its way: the steps accepted (by whom), the one it waits at (for whom) and those still ahead. */
+  steps: { step: 'program' | 'portfolio' | 'pmo'; state: 'done' | 'now' | 'next'; name: string | null }[];
   departmentId: number | null;
   managerId: number | null;
   sponsor: string | null;
@@ -839,7 +861,7 @@ export interface OwnerRequest {
 export interface MyAction {
   /** Stable per item and state: a new level or a new count is a new key, so it shows again. */
   key: string;
-  kind: 'escalation' | 'date_change' | 'change_request' | 'closure' | 'baseline' | 'due' | 'no_owner' | 'owner_request' | 'can_start' | 'mention' | 'note';
+  kind: 'escalation' | 'date_change' | 'change_request' | 'closure' | 'baseline' | 'due' | 'no_owner' | 'owner_request' | 'project_request' | 'can_start' | 'mention' | 'note';
   projectId: number;
   projectCode: string;
   taskId?: number;
@@ -849,6 +871,8 @@ export interface MyAction {
   days?: number;
   date?: string;
   count?: number;
+  /** A new project to accept: the program whose page shows it (none: the PMO's Follow-up). */
+  programId?: number;
   /** A baseline item: the plan has never been baselined. */
   first?: boolean;
   /** A mention: the notification it comes from (read when opened), who wrote and what. */

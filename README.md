@@ -579,7 +579,8 @@ without the chat.
 
 A draft is not a project: it has no code, is in no list, figure or report, tells nobody (an @name in it included) and does not hold
 the plan project it was started from. Only the person who wrote it sees it, up to 50 each. Who may create the project, and whether it
-is complete, is checked when it is created; the draft goes with that same save, or when a program manager's request is sent to the PMO.
+is complete, is checked when it is created; the draft goes with that same save, or when a request under the plan is sent for approval.
+A project outside the plan waits for the PMO in its own draft (see *A new project is approved before it exists*).
 Kept in `project_drafts`; API: `/api/project-drafts`, and `draftId` on `POST /api/projects`.
 
 **Sessions.** A sign-in lasts 14 days from its last use and at most 30 days from signing in. When it ends while the app is
@@ -726,6 +727,40 @@ the page says how many do.
   their plan project **by the first boot** that finds them unlinked, from `server/seeds/plan-links.json` (by project code; `low` marks a guess).
   It runs once: the PMO changes any link, or removes it, from **Link projects to the plan** or a plan project's page, and those choices stay.
   Projects not in the list stay unlinked, are counted on top and can be shown, so none is lost.
+
+## A new project is approved before it exists
+
+Nothing shows in the system as a project until it has been approved. Who may start one is unchanged (the department head in
+their department, the company owner, a project manager from the plan, the managers of a program on its page, the PMO); what
+changes is that their project is first a **request**:
+
+| Where the project sits | Who accepts it, in order |
+| --- | --- |
+| **Under the transformation plan** (it delivers a plan project, or is added to a program) | the **program manager**, then the **portfolio manager**, then the **PMO** |
+| **Outside the plan** | the **PMO** |
+
+- A step nobody holds is passed over, and so is one held by the person who asks, by someone who has already accepted an earlier
+  step (one person manages the program and its portfolio), or by an account that is switched off. The rule is in
+  `shared/approvals.ts` and is worked out from who manages the program and the portfolio **now**: change a manager and the
+  request waits for the new one.
+- **The PMO's own project** outside the plan is created at once. Under the plan it goes to the two managers and is created as soon
+  as they have accepted, with no third step; with no manager to ask it is created at once.
+- Whoever a request waits for **accepts** it or **rejects it with a reason**; a rejection ends it and the one who asked is told why.
+  The one who asked follows each step (a notification) and can **withdraw** it while it waits.
+- Each approver is told in the app and **by email**, finds it under **Needs your action**, and decides on the program's page (the
+  managers) or on **Follow-up** (the PMO). The Portfolio's first page lists one's own requests and those waiting for one. Every
+  row shows its way: the steps accepted, the one it waits at and for whom, and those still to come.
+- A plan project nobody has started can be asked for once at a time, and stays free until its request is approved.
+
+Nothing was added to the database for it. A request under the plan is a row of `project_requests` as before: the acceptances on
+the way are kept with the form, in `body` (`approvals`), and `status` stays `pending` until the last decision. A request made
+before these steps existed has no `approvals` and waits for the PMO, as it did. A project outside the plan waits in the
+`project_drafts` row of the one who asked, under `request` (the form as it was sent, and where it stands): approved, the project
+is created from it and the draft goes; rejected, the draft is theirs again with the reason, to change and send again. While it
+waits it cannot be changed, only withdrawn. API: `POST /api/projects` answers **202** with `waitsAt` and `waitsFor` when it
+made a request, **201** when it made the project; `GET /api/project-requests`; `POST /api/project-requests/:id/decide`;
+`POST /api/project-requests/direct/:draftId/decide` (outside the plan, the PMO); `POST /api/project-drafts/:id/withdraw`.
+Linking a project that already exists to a program is unchanged.
 
 ## Updating from the Milestones Tracker
 

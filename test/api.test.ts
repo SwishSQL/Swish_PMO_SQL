@@ -355,6 +355,19 @@ function tokenOf(email: string): string {
 const owner = client();
 const pm = client();
 const member = client();
+
+/**
+ * A new project is accepted before it exists: outside the plan by the PMO, under it by the managers on the way
+ * first. Most tests are about something else: here the PMO accepts what waits for it, and the answer reads as a
+ * creation does (201 and the project). An answer that is not a request is returned as it is.
+ */
+async function accepted(r: { status: number; body: any; headers?: any }): Promise<{ status: number; body: any }> {
+  if (r.status !== 202) return r;
+  assert.equal(r.body.waitsAt, 'pmo', `it waits for ${r.body.waitsFor ?? r.body.waitsAt}`);
+  const ok = await owner('POST', r.body.source === 'direct' ? `/api/project-requests/direct/${r.body.id}/decide` : `/api/project-requests/${r.body.id}/decide`, { approve: true });
+  if (ok.status !== 200) return ok;
+  return { status: 201, body: (await owner('GET', `/api/projects/${ok.body.projectId}`)).body };
+}
 const outsider = client();
 const ids: Record<string, number> = {};
 // Plan dates: a Sunday at least three weeks out, so no flag about today interferes.
@@ -603,11 +616,11 @@ test('only a department head starts a project, in their own department; the comp
   assert.equal((await pm('POST', '/api/projects', body(dA.id))).status, 403, 'nor a project manager');
   assert.equal((await head('POST', '/api/projects', body(dB.id))).status, 403, 'a head cannot start one in another department');
 
-  const own = await head('POST', '/api/projects', body(dA.id));
+  const own = await accepted(await head('POST', '/api/projects', body(dA.id)));
   assert.equal(own.status, 201, JSON.stringify(own.body));
   assert.equal(own.body.project.managerId, ids.head, 'whoever creates it manages it unless they name someone');
   // The same person is a project manager here and an ordinary employee in "Test rollout".
-  const named = await head('POST', '/api/projects', body(dA.id, { managerId: ids.member }));
+  const named = await accepted(await head('POST', '/api/projects', body(dA.id, { managerId: ids.member })));
   assert.equal(named.status, 201);
   assert.equal(named.body.project.managerId, ids.member);
   ids.memberOwned = named.body.project.id;
@@ -617,13 +630,13 @@ test('only a department head starts a project, in their own department; the comp
 
   // The company owner starts one in any department but changes nothing, so it goes to the head of that department,
   // who is told, unless they name someone else.
-  const handed = await cowner('POST', '/api/projects', body(dA.id));
+  const handed = await accepted(await cowner('POST', '/api/projects', body(dA.id)));
   assert.equal(handed.status, 201, JSON.stringify(handed.body));
   assert.equal(handed.body.project.managerId, ids.head, 'someone who can run it');
   const told = (await head('GET', '/api/notifications')).body.filter((n: any) => n.projectId === handed.body.project.id);
   assert.ok(told.length > 0, 'the head hears about it');
   // Named, the department head runs it.
-  const given = await cowner('POST', '/api/projects', body(dA.id, { managerId: ids.head }));
+  const given = await accepted(await cowner('POST', '/api/projects', body(dA.id, { managerId: ids.head })));
   assert.equal(given.status, 201, JSON.stringify(given.body));
   assert.equal(given.body.project.managerId, ids.head);
 });
@@ -840,7 +853,7 @@ test('assistant: the draft becomes a project only through the normal creation, w
   const draft = r.body.draft;
   // The page sends the draft to the normal creation, naming the owner as managerId.
   const body = { ...draft, managerId: draft.ownerId || undefined };
-  const made = await head('POST', '/api/projects', body);
+  const made = await accepted(await head('POST', '/api/projects', body));
   assert.equal(made.status, 201, JSON.stringify(made.body));
   assert.equal(made.body.project.managerId, ids.member);
   assert.deepEqual(made.body.risks.map((x: any) => x.title).sort(), ['First risk', 'Second risk']);
@@ -1852,7 +1865,7 @@ test('the transformation plan: capabilities, dimensions and plan projects, with 
   const pmPlan = (await pm('GET', '/api/transformation')).body.flatMap((c: any) => c.dimensions).flatMap((d: any) => d.initiatives).map((i: any) => i.id);
   assert.ok(pmPlan.includes(free.id), 'the plan shows a project manager the plan projects not started yet');
   const pmBody = { name: free.name, initiativeId: free.id, departmentId: ids.deptA, managerId: ids.head, sponsor: 'Sponsor', startDate: sun, endDate: addDays(sun, 30) };
-  const byPm = await pm('POST', '/api/projects', pmBody);
+  const byPm = await accepted(await pm('POST', '/api/projects', pmBody));
   assert.equal(byPm.status, 201, JSON.stringify(byPm.body));
   assert.equal(byPm.body.project.managerId, ids.pm, 'the project manager who starts it runs it');
   assert.equal(byPm.body.project.initiativeId, free.id);
@@ -1873,7 +1886,7 @@ test('the transformation plan: capabilities, dimensions and plan projects, with 
   assert.equal((await assign(owner, null)).status, 200, 'taken back');
   assert.ok((await pm('GET', '/api/transformation/open')).body.some((i: any) => i.id === given.id), 'open to all again');
   assert.equal((await assign(owner, ids.pm)).status, 200);
-  const byGiven = await pm('POST', '/api/projects', givenBody);
+  const byGiven = await accepted(await pm('POST', '/api/projects', givenBody));
   assert.equal(byGiven.status, 201, JSON.stringify(byGiven.body));
   assert.equal(byGiven.body.project.managerId, ids.pm);
   assert.equal((await assign(owner, ids.head)).status, 409, 'once started, its project has a project manager');
@@ -1922,54 +1935,181 @@ test('the transformation plan: capabilities, dimensions and plan projects, with 
   assert.equal((await owner('POST', '/api/transformation/links', { links: [{ projectId: ids.project, initiativeId: null }] })).body.saved, 1);
 });
 
-test('a program manager asks for a new project in their program; the PMO approves or rejects it', async () => {
-  const dims = (await owner('GET', '/api/transformation')).body.flatMap((c: any) => c.dimensions);
+test('a new project under the plan is accepted by the program manager, then the portfolio manager, then the PMO', async () => {
+  const plan = (await owner('GET', '/api/transformation')).body;
+  const dims = plan.flatMap((c: any) => c.dimensions);
   const prog = dims.find((d: any) => d.initiatives.some((i: any) => i.projectIds.length === 0) && d.initiatives.length > 1);
+  const cap = plan.find((c: any) => c.dimensions.some((d: any) => d.id === prog.id));
   const other = dims.find((d: any) => d.id !== prog.id);
   const free = prog.initiatives.find((i: any) => i.projectIds.length === 0);
-  assert.equal((await owner('PUT', '/api/transformation/manager', { kind: 'dimension', id: prog.id, userId: ids.member })).status, 200);
+  const nameOf = async (id: number) => (await owner('GET', '/api/meta')).body.users.find((u: any) => u.id === id).name as string;
+  const setManager = (kind: 'dimension' | 'capability', id: number, userId: number | null) => owner('PUT', '/api/transformation/manager', { kind, id, userId });
+  const decide = (c: Call, id: number, b: any) => c('POST', `/api/project-requests/${id}/decide`, b);
+  const row = async (c: Call, id: number) => (await c('GET', `/api/project-requests?programId=${prog.id}`)).body.find((r: any) => r.id === id);
+  const heard = async (c: Call, id: number, kind: string) => (await c('GET', '/api/notifications')).body.filter((n: any) => n.kind === kind && (n.data.requestId === id || kind !== 'project.request'));
+  const projects = async () => (await owner('GET', '/api/projects')).body.length;
+  // The program is the member's, its portfolio the project manager's.
+  assert.equal((await setManager('dimension', prog.id, ids.member)).status, 200);
+  assert.equal((await setManager('capability', cap.id, ids.pm)).status, 200);
   const sun = '2026-12-06';
   const body = { name: 'Program pilot', departmentId: ids.deptA, sponsor: 'Sponsor', startDate: sun, endDate: addDays(sun, 40), programId: prog.id, managerId: ids.pm };
 
-  // Only in their own programs, and the owner must be able to run a project.
+  // Who may ask from a program's page is what it was: its managers and the PMO, for someone who can run a project.
   assert.equal((await member('POST', '/api/projects', { ...body, programId: other.id })).status, 403, 'not in another program');
   assert.equal((await member('POST', '/api/projects', { ...body, managerId: ids.outsider })).status, 400, 'a team member cannot own it');
   assert.equal((await member('POST', '/api/projects', { ...body, initiativeId: other.initiatives[0].id })).status, 400, 'a plan project of another program');
 
-  // A request waits for the PMO: no project exists yet.
-  const before = (await owner('GET', '/api/projects')).body.length;
+  // The program manager asks: their own step is theirs already, so it waits for the portfolio manager. No project yet.
+  const before = await projects();
   const asked = await member('POST', '/api/projects', body);
   assert.equal(asked.status, 202, JSON.stringify(asked.body));
-  assert.equal((await owner('GET', '/api/projects')).body.length, before, 'nothing is created before the PMO approves');
+  assert.deepEqual([asked.body.source, asked.body.waitsAt, asked.body.waitsFor], ['plan', 'portfolio', await nameOf(ids.pm)]);
+  assert.equal(await projects(), before, 'nothing exists before the last approval');
   assert.equal((await member('POST', '/api/projects', body)).status, 409, 'the same request once');
-  const mine = (await member('GET', `/api/project-requests?programId=${prog.id}`)).body;
-  assert.equal(mine.find((r: any) => r.id === asked.body.id)?.status, 'pending');
-  assert.equal((await pm('GET', '/api/project-requests')).body.some((r: any) => r.id === asked.body.id), false, 'not shown to others');
+  assert.equal((await outsider('GET', '/api/project-requests')).body.some((r: any) => r.id === asked.body.id), false, 'not shown to others');
+  assert.ok((await heard(pm, asked.body.id, 'project.request')).some((n: any) => n.data.step === 'portfolio'), 'the portfolio manager is told');
+  assert.ok((await pm('GET', '/api/my-actions')).body.some((a: any) => a.kind === 'project_request' && a.title === 'Program pilot' && a.programId === prog.id), 'and it waits in their actions');
+  assert.ok(!(await owner('GET', '/api/my-actions')).body.some((a: any) => a.kind === 'project_request' && a.title === 'Program pilot'), 'not in the PMO\'s yet');
+  const waiting = await row(owner, asked.body.id);
+  assert.deepEqual([waiting.status, waiting.waitsAt, waiting.mine], ['pending', 'portfolio', false], 'the PMO sees where it is');
+  assert.deepEqual(waiting.steps.map((x: any) => [x.step, x.state]), [['portfolio', 'now'], ['pmo', 'next']]);
+  assert.equal((await row(pm, asked.body.id)).mine, true);
 
-  // Only the PMO decides; approving creates it, in the program, owned by who was named, once.
-  assert.equal((await member('POST', `/api/project-requests/${asked.body.id}/decide`, { approve: true })).status, 403);
-  const ok = await owner('POST', `/api/project-requests/${asked.body.id}/decide`, { approve: true });
+  // Only the one it waits for decides, each in turn.
+  assert.equal((await decide(owner, asked.body.id, { approve: true })).status, 403, 'not the PMO before the portfolio manager');
+  assert.equal((await decide(member, asked.body.id, { approve: true })).status, 403, 'not the one who asked');
+  const passed = await decide(pm, asked.body.id, { approve: true });
+  assert.equal(passed.status, 200, JSON.stringify(passed.body));
+  assert.deepEqual([passed.body.waitsAt, passed.body.projectId], ['pmo', undefined], 'accepted: on to the PMO, still no project');
+  assert.equal(await projects(), before);
+  assert.equal((await decide(pm, asked.body.id, { approve: true })).status, 403, 'their step is done');
+  assert.ok((await heard(owner, asked.body.id, 'project.request')).some((n: any) => n.data.step === 'pmo'), 'the PMO is told when it is its turn');
+  assert.ok((await heard(member, asked.body.id, 'project.request_decided')).some((n: any) => n.data.decision === 'step' && n.data.name === 'Program pilot' && n.data.next === 'pmo'), 'the one who asked follows it');
+  const atPmo = await row(member, asked.body.id);
+  assert.deepEqual(atPmo.steps.map((x: any) => [x.step, x.state, x.name]), [['portfolio', 'done', await nameOf(ids.pm)], ['pmo', 'now', null]]);
+
+  // The PMO's approval creates it, in the program, run by who was named, once.
+  const ok = await decide(owner, asked.body.id, { approve: true });
   assert.equal(ok.status, 200, JSON.stringify(ok.body));
   const made = (await owner('GET', `/api/projects/${ok.body.projectId}`)).body.project;
   assert.equal(made.managerId, ids.pm);
   assert.equal(made.dimensionId, prog.id, 'a project of its own in the program');
-  assert.equal((await owner('POST', `/api/project-requests/${asked.body.id}/decide`, { approve: true })).status, 409, 'decided once');
+  assert.equal((await decide(owner, asked.body.id, { approve: true })).status, 409, 'decided once');
+  assert.equal((await row(member, asked.body.id)).status, 'approved');
 
-  // Under a plan project of the program; rejected with a reason, the plan project stays free.
-  const second = await member('POST', '/api/projects', { ...body, name: 'Second pilot', initiativeId: free.id });
+  // Started from the plan by a project manager (not from the program's page): the same way. Here the one who asks
+  // is the portfolio manager, so it waits for the program manager, who rejects it with a reason.
+  const planBody = { name: free.name, initiativeId: free.id, departmentId: ids.deptA, sponsor: 'Sponsor', startDate: sun, endDate: addDays(sun, 30) };
+  const second = await pm('POST', '/api/projects', planBody);
   assert.equal(second.status, 202, JSON.stringify(second.body));
-  assert.equal((await owner('POST', `/api/project-requests/${second.body.id}/decide`, { approve: false })).status, 400, 'a reason to reject');
-  assert.equal((await owner('POST', `/api/project-requests/${second.body.id}/decide`, { approve: false, note: 'Not this quarter' })).status, 200);
-  const after = (await member('GET', `/api/project-requests?programId=${prog.id}`)).body.find((r: any) => r.id === second.body.id);
-  assert.deepEqual([after.status, after.note], ['rejected', 'Not this quarter']);
-  const third = await member('POST', '/api/projects', { ...body, name: 'Third pilot', initiativeId: free.id });
-  assert.equal((await member('DELETE', `/api/project-requests/${third.body.id}`)).status, 200, 'withdrawn while it waits');
+  assert.deepEqual([second.body.waitsAt, second.body.waitsFor], ['program', await nameOf(ids.member)]);
+  assert.equal((await pm('POST', '/api/projects', { ...planBody, name: 'The same plan project again' })).status, 409, 'a plan project is asked for once at a time');
+  assert.equal((await decide(member, second.body.id, { approve: false })).status, 400, 'a reason to reject');
+  assert.equal((await decide(member, second.body.id, { approve: false, note: 'Not this quarter' })).status, 200);
+  const rejected = await row(pm, second.body.id);
+  assert.deepEqual([rejected.status, rejected.note, rejected.waitsAt], ['rejected', 'Not this quarter', null]);
+  assert.ok((await heard(pm, second.body.id, 'project.request_decided')).some((n: any) => n.data.decision === 'reject' && n.data.reason === 'Not this quarter'));
+  // The plan project stays free: asked again, withdrawn while it waits, then asked and accepted all the way.
+  const third = await pm('POST', '/api/projects', planBody);
+  assert.equal(third.status, 202, JSON.stringify(third.body));
+  assert.equal((await member('DELETE', `/api/project-requests/${third.body.id}`)).status, 409, 'only by the one who asked');
+  assert.equal((await pm('DELETE', `/api/project-requests/${third.body.id}`)).status, 200, 'withdrawn while it waits');
+  const fourth = await pm('POST', '/api/projects', planBody);
+  assert.equal((await decide(member, fourth.body.id, { approve: true })).body.waitsAt, 'pmo', 'the portfolio step is the asker\'s own');
+  const started = await decide(owner, fourth.body.id, { approve: true });
+  assert.equal(started.status, 200, JSON.stringify(started.body));
+  const plannedProject = (await owner('GET', `/api/projects/${started.body.projectId}`)).body.project;
+  assert.deepEqual([plannedProject.initiativeId, plannedProject.managerId], [free.id, ids.pm]);
 
-  // The PMO creates in a program at once, under the plan project chosen.
-  const direct = await owner('POST', '/api/projects', { ...body, name: 'PMO pilot', initiativeId: free.id });
+  // The PMO's own project under the plan goes to the two managers, and exists as soon as they have accepted.
+  const own = await owner('POST', '/api/projects', { ...body, name: 'PMO pilot' });
+  assert.equal(own.status, 202, JSON.stringify(own.body));
+  assert.equal(own.body.waitsAt, 'program');
+  assert.deepEqual((await row(owner, own.body.id)).steps.map((x: any) => x.step), ['program', 'portfolio'], 'no third step for the PMO\'s own');
+  assert.equal((await decide(member, own.body.id, { approve: true })).body.waitsAt, 'portfolio');
+  const last = await decide(pm, own.body.id, { approve: true });
+  assert.equal(last.status, 200, JSON.stringify(last.body));
+  assert.equal((await owner('GET', `/api/projects/${last.body.projectId}`)).body.project.dimensionId, prog.id, 'created with the last manager\'s acceptance');
+
+  // A request made before these steps existed waits for the PMO, as it did.
+  const [old] = await testRun(
+    `INSERT INTO project_requests (dimension_id, name, body, requested_by) OUTPUT INSERTED.id VALUES (${prog.id}, N'Asked the old way', N'${JSON.stringify({ name: 'Asked the old way', departmentId: ids.deptA, sponsor: 'Sponsor', startDate: sun, endDate: addDays(sun, 10) })}', ${ids.head})`,
+  );
+  assert.equal((await row(owner, old.id)).waitsAt, 'pmo');
+  assert.equal((await decide(member, old.id, { approve: true })).status, 403);
+  assert.equal((await decide(owner, old.id, { approve: false, note: 'Ask again' })).status, 200);
+
+  // With nobody managing the program or its portfolio, the PMO's own project there exists at once.
+  await setManager('dimension', prog.id, null);
+  await setManager('capability', cap.id, null);
+  const direct = await owner('POST', '/api/projects', { ...body, name: 'PMO pilot at once' });
   assert.equal(direct.status, 201, JSON.stringify(direct.body));
-  assert.equal(direct.body.project.initiativeId, free.id);
-  await owner('PUT', '/api/transformation/manager', { kind: 'dimension', id: prog.id, userId: null });
+  assert.equal(direct.body.project.dimensionId, prog.id);
+});
+
+test('a new project outside the plan waits for the PMO, in the draft of the one who asked', async () => {
+  const drafts = async (c: Call) => (await c('GET', '/api/project-drafts')).body as any[];
+  const waitingAtPmo = async () => (await owner('GET', '/api/project-requests')).body.filter((r: any) => r.source === 'direct');
+  const projects = async () => (await owner('GET', '/api/projects')).body.length;
+  const decide = (c: Call, id: number, b: any) => c('POST', `/api/project-requests/direct/${id}/decide`, b);
+  const sun = '2026-12-06';
+  const body = { name: 'Outside the plan', departmentId: ids.deptA, startDate: sun, endDate: addDays(sun, 40) };
+  const before = await projects();
+  const had = (await drafts(head)).length;
+
+  // A department head starts a project in their department: it is sent to the PMO, and is no project yet.
+  const sent = await head('POST', '/api/projects', body);
+  assert.equal(sent.status, 202, JSON.stringify(sent.body));
+  assert.deepEqual([sent.body.source, sent.body.waitsAt, sent.body.waitsFor], ['direct', 'pmo', null]);
+  assert.equal(await projects(), before, 'nothing shows before the PMO accepts');
+  assert.equal((await head('POST', '/api/projects', body)).status, 409, 'sent once');
+  const mine = (await drafts(head)).find((d: any) => d.id === sent.body.id);
+  assert.equal((await drafts(head)).length, had + 1, 'it waits among their drafts');
+  assert.deepEqual([mine.data.name, mine.data.departmentId, mine.request.status], ['Outside the plan', ids.deptA, 'pending']);
+  assert.ok(!('request' in mine.data) && !('payload' in mine.request), 'what was sent stays on the server');
+  assert.equal((await head('PUT', `/api/project-drafts/${mine.id}`, { name: 'Changed while it waits' })).status, 409, 'not changed while the PMO decides');
+
+  // The PMO sees it and is told; nobody else does.
+  const atPmo = (await waitingAtPmo()).find((r: any) => r.id === mine.id);
+  assert.deepEqual([atPmo.name, atPmo.status, atPmo.waitsAt, atPmo.mine, atPmo.requestedBy, atPmo.departmentId], ['Outside the plan', 'pending', 'pmo', true, ids.head, ids.deptA]);
+  assert.ok((await owner('GET', '/api/notifications')).body.some((n: any) => n.kind === 'project.request' && n.data.source === 'direct' && n.data.requestId === mine.id));
+  assert.ok((await owner('GET', '/api/my-actions')).body.some((a: any) => a.kind === 'project_request' && a.title === 'Outside the plan' && !a.programId));
+  assert.equal((await pm('GET', '/api/project-requests')).body.some((r: any) => r.source === 'direct'), false);
+  assert.equal((await decide(head, mine.id, { approve: true })).status, 403, 'only the PMO');
+
+  // Taken back, it is an ordinary draft again; sent again from that draft, the PMO rejects it with a reason.
+  assert.equal((await head('POST', `/api/project-drafts/${mine.id}/withdraw`, {})).status, 200);
+  assert.equal((await head('POST', `/api/project-drafts/${mine.id}/withdraw`, {})).status, 409);
+  assert.equal((await drafts(head)).find((d: any) => d.id === mine.id).request, null);
+  assert.equal((await waitingAtPmo()).some((r: any) => r.id === mine.id), false);
+  assert.equal((await decide(owner, mine.id, { approve: true })).status, 404, 'nothing to decide');
+  const again = await head('POST', '/api/projects', { ...body, draftId: mine.id });
+  assert.deepEqual([again.status, again.body.id], [202, mine.id], 'the same draft carries it');
+  assert.equal((await decide(owner, mine.id, { approve: false })).status, 400, 'a reason to reject');
+  assert.equal((await decide(owner, mine.id, { approve: false, note: 'Budget first' })).status, 200);
+  assert.equal((await decide(owner, mine.id, { approve: true })).status, 409, 'decided once');
+  const back = (await drafts(head)).find((d: any) => d.id === mine.id);
+  assert.deepEqual([back.request.status, back.request.note], ['rejected', 'Budget first'], 'theirs again, with the reason');
+  assert.ok((await head('GET', '/api/notifications')).body.some((n: any) => n.kind === 'project.request_decided' && n.data.decision === 'reject' && n.data.reason === 'Budget first'));
+  assert.equal(await projects(), before);
+  assert.equal((await head('PUT', `/api/project-drafts/${mine.id}`, { name: 'Outside the plan', departmentId: ids.deptA })).status, 200, 'they change it');
+  assert.equal((await drafts(head)).find((d: any) => d.id === mine.id).request.note, 'Budget first', 'the reason stays until it is sent again');
+
+  // Sent once more and accepted: the project exists, run by the one who asked, and the draft is gone.
+  assert.equal((await head('POST', '/api/projects', { ...body, draftId: mine.id })).status, 202);
+  const ok = await decide(owner, mine.id, { approve: true });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  const made = (await owner('GET', `/api/projects/${ok.body.projectId}`)).body.project;
+  assert.deepEqual([made.name, made.managerId, made.departmentId], ['Outside the plan', ids.head, ids.deptA]);
+  assert.equal(await projects(), before + 1);
+  assert.equal((await drafts(head)).length, had, 'the draft went with it');
+  assert.ok((await head('GET', '/api/notifications')).body.some((n: any) => n.kind === 'project.request_decided' && n.data.decision === 'approve' && n.projectId === ok.body.projectId));
+  assert.equal((await decide(owner, mine.id, { approve: true })).status, 404);
+
+  // The PMO's own project outside the plan needs nobody's approval.
+  const pmoOwn = await owner('POST', '/api/projects', { ...body, name: 'The PMO\'s own' });
+  assert.equal(pmoOwn.status, 201, JSON.stringify(pmoOwn.body));
+  for (const id of [ok.body.projectId, pmoOwn.body.project.id]) await owner('POST', `/api/projects/${id}/delete`, { reason: 'Made by the approvals test' });
 });
 
 test('a new project is saved as a draft, private to its author, and goes when the project is created', async () => {
@@ -3227,7 +3367,7 @@ test('two roles lose nothing: a head who is also a project manager starts a plan
   assert.ok(free, 'a plan project not started yet is offered');
   // No project of theirs sits under it, so their department head role alone does not reach it: the project manager
   // role does, and they run it.
-  const r = await both('POST', '/api/projects', { name: free.name, initiativeId: free.id, departmentId: ids.deptB, sponsor: 'Sponsor', startDate: sun, endDate: addDays(sun, 30) });
+  const r = await accepted(await both('POST', '/api/projects', { name: free.name, initiativeId: free.id, departmentId: ids.deptB, sponsor: 'Sponsor', startDate: sun, endDate: addDays(sun, 30) }));
   assert.equal(r.status, 201, JSON.stringify(r.body));
   assert.equal(r.body.project.managerId, made.body.id);
   assert.equal(r.body.project.initiativeId, free.id);
@@ -3374,14 +3514,14 @@ test('a new project states its work plan: one task at least, dated inside the pr
   const away = await owner('POST', '/api/users', { email: 'away.test@swishhh.net', name: 'Aya Away', roleId: 'member', departmentId: far.body.id });
   assert.equal(away.status, 201, JSON.stringify(away.body));
   const heardBefore = (await owner('GET', '/api/notifications')).body.filter((n: any) => n.kind === 'owner.requested').length;
-  const cross = await head('POST', '/api/projects', {
+  const cross = await accepted(await head('POST', '/api/projects', {
     ...base, name: 'Across departments', managerId: undefined,
     tasks: [
       { name: 'Theirs once approved', startDate: sun, endDate: sun, assigneeId: away.body.id },
       { name: 'Also theirs', startDate: addDays(sun, 1), endDate: addDays(sun, 1), assigneeId: away.body.id },
       { name: 'Mine at once', startDate: sun, endDate: sun, assigneeId: ids.head },
     ],
-  });
+  }));
   assert.equal(cross.status, 201, JSON.stringify(cross.body));
   const crossId = cross.body.project.id;
   const crossTask = (n: string) => cross.body.tasks.find((x: any) => x.name === n);
@@ -3406,7 +3546,7 @@ test('a new project states its work plan: one task at least, dated inside the pr
 
   // The head of that department is the one who would be asked: they give their own people work directly.
   assert.equal((await owner('PATCH', `/api/departments/${far.body.id}`, { headUserId: ids.head })).status, 200);
-  const theirs = await head('POST', '/api/projects', { ...base, name: 'Across my two departments', managerId: undefined, tasks: [{ name: 'My other team', startDate: sun, endDate: sun, assigneeId: away.body.id }] });
+  const theirs = await accepted(await head('POST', '/api/projects', { ...base, name: 'Across my two departments', managerId: undefined, tasks: [{ name: 'My other team', startDate: sun, endDate: sun, assigneeId: away.body.id }] }));
   assert.equal(theirs.status, 201, JSON.stringify(theirs.body));
   assert.equal(theirs.body.tasks.find((x: any) => x.name === 'My other team').assigneeId, away.body.id);
   assert.equal((await head('GET', `/api/projects/${theirs.body.project.id}/owner-requests`)).body.length, 0);

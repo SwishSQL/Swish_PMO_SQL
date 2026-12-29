@@ -333,6 +333,10 @@ export function Portfolio({ path = [] }: { path?: string[] }) {
         setCreating(false);
         navigate(`/projects/${id}/plan`);
       }}
+      onRequested={() => {
+        setCreating(false);
+        setRequestsVersion((v) => v + 1);
+      }}
     />
   );
 
@@ -438,6 +442,7 @@ export function Portfolio({ path = [] }: { path?: string[] }) {
       {head}
 
       {atRoot && <ProjectDrafts plan={plan} />}
+      {atRoot && <ProjectRequests mineOnly version={requestsVersion} onDecided={reloadAll} />}
 
       {preview && atRoot && <CategoryCards data={data} sets={sets} milestones={msLoad.data ?? null} value={activeCategory} onChange={setCategory} />}
 

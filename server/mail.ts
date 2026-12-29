@@ -170,11 +170,26 @@ function layout(
 
 /** Emails that ask for a decision or remind: a deadline move to approve, a change request, a project to close, the weekly update owed. */
 export function eventEmail(
-  kind: 'deadline.pending' | 'closure.requested' | 'closure.signoff' | 'reminder.weekly' | 'change.pending',
+  kind: 'deadline.pending' | 'closure.requested' | 'closure.signoff' | 'reminder.weekly' | 'change.pending' | 'project.request',
   p: { who: string; by: string; project: string; code: string; name: string; from: string; to: string; reason: string; note: string; codes: string; delivery: string; url: string },
 ): { subject: string; text: string; html: string } {
   const first = p.who.split(/\s+/)[0] || p.who;
   const proj = `${p.code ? p.code + ' ' : ''}${p.project}`.trim();
+  if (kind === 'project.request') {
+    // No project yet: p.project is the program it is asked under (none for a project outside the plan).
+    return layout(
+      first,
+      `${p.by} asks for a new project "${p.name}"${p.project ? ` under the program ${p.project}` : ''}. It shows in the system only once it is approved. It waits for your decision.`,
+      p.url,
+      'SWiSH PMO: a new project waits for your approval',
+      {
+        title: 'A new project waits for your approval',
+        tone: 'decision',
+        rows: [['Project', p.name], ['Program', p.project], ['Asked by', p.by]],
+        label: 'Decide in SWiSH PMO',
+      },
+    );
+  }
   if (kind === 'deadline.pending') {
     return layout(
       first,
