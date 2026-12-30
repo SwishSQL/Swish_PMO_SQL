@@ -1967,6 +1967,16 @@ test('a new project under the plan is accepted by the program manager, then the 
   assert.equal(await projects(), before, 'nothing exists before the last approval');
   assert.equal((await member('POST', '/api/projects', body)).status, 409, 'the same request once');
   assert.equal((await outsider('GET', '/api/project-requests')).body.some((r: any) => r.id === asked.body.id), false, 'not shown to others');
+  // Whoever follows it reads the whole project as it was asked, before deciding; nobody else does.
+  const formUrl = `/api/project-requests/${asked.body.id}/form`;
+  const form = await pm('GET', formUrl);
+  assert.equal(form.status, 200, JSON.stringify(form.body));
+  assert.deepEqual([form.body.name, form.body.departmentId, form.body.managerId, form.body.sponsor, form.body.startDate, form.body.endDate, form.body.programId], ['Program pilot', ids.deptA, ids.pm, 'Sponsor', sun, addDays(sun, 40), prog.id]);
+  assert.ok(!('approvals' in form.body), 'the form alone, not how it is kept');
+  assert.equal((await member('GET', formUrl)).status, 200, 'the one who asked');
+  assert.equal((await owner('GET', formUrl)).status, 200, 'the PMO');
+  assert.equal((await outsider('GET', formUrl)).status, 404, 'not to others');
+  assert.equal((await owner('GET', '/api/project-requests/999999/form')).status, 404);
   assert.ok((await heard(pm, asked.body.id, 'project.request')).some((n: any) => n.data.step === 'portfolio'), 'the portfolio manager is told');
   assert.ok((await pm('GET', '/api/my-actions')).body.some((a: any) => a.kind === 'project_request' && a.title === 'Program pilot' && a.programId === prog.id), 'and it waits in their actions');
   assert.ok(!(await owner('GET', '/api/my-actions')).body.some((a: any) => a.kind === 'project_request' && a.title === 'Program pilot'), 'not in the PMO\'s yet');
@@ -2075,6 +2085,12 @@ test('a new project outside the plan waits for the PMO, in the draft of the one 
   assert.ok((await owner('GET', '/api/notifications')).body.some((n: any) => n.kind === 'project.request' && n.data.source === 'direct' && n.data.requestId === mine.id));
   assert.ok((await owner('GET', '/api/my-actions')).body.some((a: any) => a.kind === 'project_request' && a.title === 'Outside the plan' && !a.programId));
   assert.equal((await pm('GET', '/api/project-requests')).body.some((r: any) => r.source === 'direct'), false);
+  // The PMO reads the whole project before deciding; so does the one who asked, and nobody else.
+  const whole = await owner('GET', `/api/project-requests/direct/${mine.id}/form`);
+  assert.deepEqual([whole.status, whole.body.name, whole.body.departmentId, whole.body.startDate, whole.body.endDate], [200, 'Outside the plan', ids.deptA, sun, addDays(sun, 40)]);
+  assert.ok(!('request' in whole.body) && !('payload' in whole.body), 'the form alone');
+  assert.equal((await head('GET', `/api/project-requests/direct/${mine.id}/form`)).status, 200, 'the one who asked');
+  assert.equal((await pm('GET', `/api/project-requests/direct/${mine.id}/form`)).status, 404, 'nobody else');
   assert.equal((await decide(head, mine.id, { approve: true })).status, 403, 'only the PMO');
 
   // Taken back, it is an ordinary draft again; sent again from that draft, the PMO rejects it with a reason.

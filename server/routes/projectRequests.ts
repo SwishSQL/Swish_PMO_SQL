@@ -6,7 +6,7 @@ import { notify } from '../notify';
 import { permissionsOf } from '../roles';
 import { idParam, optInt } from '../validate';
 import { assertCanOwn, assertComplete, createProject, pmoIds, readNewProject } from './projects';
-import { requestOf } from './projectDrafts';
+import { formOf, requestOf } from './projectDrafts';
 import { MANAGERS_JOIN, MANAGERS_SQL, chainOf, tellApprovers, waitsFor } from '../projectApproval';
 import { approverAt, stepsOf, waitsAt } from '../../shared/approvals';
 import type { Approval, ApprovalChain, ApprovalStep } from '../../shared/approvals';
@@ -164,6 +164,36 @@ projectRequestsRouter.get(
   '/project-requests',
   route(async (req, res) => {
     res.json(await listRequests(req.user!.id, can(req, 'projects.edit_all'), optInt(req.query.programId, 'Program') ?? null));
+  }),
+);
+
+/**
+ * The whole form of a request under the plan, as it was asked: read before accepting or rejecting it. For the same
+ * people as the list: the PMO, the one who asked, and the managers of its program and its portfolio.
+ */
+projectRequestsRouter.get(
+  '/project-requests/:id/form',
+  route(async (req, res) => {
+    const id = idParam(req.params.id);
+    const { rows } = await db.query(`${SELECT} WHERE r.id = $1 AND ($2 = 1 OR r.requested_by = $3 OR d.manager_user_id = $3 OR c.manager_user_id = $3)`, [id, can(req, 'projects.edit_all') ? 1 : 0, req.user!.id]);
+    if (!rows[0]) throw new HttpError(404, 'Request not found.');
+    res.json(formOf(parse(rows[0].body)));
+  }),
+);
+
+/** The same for a project outside the plan (it waits in its author's draft): the PMO, and the one who asked. */
+projectRequestsRouter.get(
+  '/project-requests/direct/:id/form',
+  route(async (req, res) => {
+    const id = idParam(req.params.id);
+    const { rows } = await db.query(`${DIRECT} WHERE f.id = $1`, [id]);
+    const f = rows[0];
+    const body = f ? parse(f.body) : null;
+    const sent = requestOf(body);
+    if (!f || !sent || (!can(req, 'projects.edit_all') && f.user_id !== req.user!.id)) throw new HttpError(404, 'Request not found.');
+    // While it waits, what was sent; rejected, the draft it went back to (the form as it is kept).
+    const { request: _state, ...draft } = body;
+    res.json(sent.payload ? formOf(sent.payload) : draft);
   }),
 );
 
