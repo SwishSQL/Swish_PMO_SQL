@@ -88,7 +88,7 @@ const stateOf = (r: DraftRequest | null): DraftRequestState | null =>
   r ? { status: r.status, sentAt: r.sentAt, note: r.note ?? null, decidedByName: r.decidedByName ?? null, decidedAt: r.decidedAt ?? null } : null;
 
 /** The form as a draft keeps it, rebuilt from what was sent to create the project (the form was never saved). */
-function formOf(b: any): ProjectDraftData {
+export function formOf(b: any): ProjectDraftData {
   const text = (v: unknown) => (v === null || v === undefined ? '' : String(v));
   try {
     return readDraft({

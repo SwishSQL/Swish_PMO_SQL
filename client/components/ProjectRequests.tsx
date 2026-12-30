@@ -1,11 +1,12 @@
 import { useState } from 'react';
-import { ArrowSquareOut, Check, Plus, X } from '@phosphor-icons/react';
+import { ArrowSquareOut, Check, Eye, Plus, X } from '@phosphor-icons/react';
 import type { Dimension, ProjectRequest } from '../../shared/types';
 import { api } from '../api';
 import { navigate, useApp, useLoad, useToast } from '../lib/app';
 import { useT } from '../lib/i18n';
 import { deptName, fmtDate } from '../lib/format';
 import { NewProjectDialog } from './NewProject';
+import { ProjectRequestView } from './ProjectRequestView';
 
 // A new project is accepted before it exists: under the plan by its program's manager, then its portfolio's, then
 // the PMO; outside the plan by the PMO alone. The requests show on the program's page, on the Portfolio (one's own,
@@ -46,7 +47,8 @@ const decideUrl = (r: ProjectRequest) => (r.source === 'direct' ? `/api/project-
 /**
  * The requests for new projects: on a program's page those of that program (waiting and recent); on the Portfolio
  * (mineOnly) one's own and those waiting for one; on Follow-up (pendingOnly) every one waiting. Whoever a request
- * waits for accepts or rejects it; the one who asked can withdraw theirs while it waits.
+ * waits for accepts or rejects it; the one who asked can withdraw theirs while it waits. The eye of a row opens the
+ * whole project as it was asked, to read before deciding.
  */
 export function ProjectRequests({ programId, pendingOnly, mineOnly, version = 0, onDecided }: { programId?: number; pendingOnly?: boolean; mineOnly?: boolean; version?: number; onDecided?: () => void }) {
   const { meta } = useApp();
@@ -56,6 +58,7 @@ export function ProjectRequests({ programId, pendingOnly, mineOnly, version = 0,
   const [busy, setBusy] = useState(false);
   const [rejecting, setRejecting] = useState<string | null>(null);
   const [reason, setReason] = useState('');
+  const [viewing, setViewing] = useState<string | null>(null);
   const rows = (load.data ?? []).filter((r) => (!pendingOnly || r.status === 'pending') && (!mineOnly || r.mine || r.requestedBy === meta.me.id));
   if (!rows.length) return null;
   const userName = (id: number | null) => (id ? (meta.users.find((u) => u.id === id)?.name ?? '') : '');
@@ -65,6 +68,7 @@ export function ProjectRequests({ programId, pendingOnly, mineOnly, version = 0,
       toast(done(await fn()));
       setRejecting(null);
       setReason('');
+      setViewing(null);
       load.reload();
       onDecided?.();
     } catch (e) {
@@ -76,6 +80,14 @@ export function ProjectRequests({ programId, pendingOnly, mineOnly, version = 0,
   const who = (name: string | null) => name ?? t('prPmo');
   const status = (r: ProjectRequest) =>
     r.status === 'pending' ? t('prWaitingFor', { who: who(r.waitsFor) }) : r.status === 'approved' ? t('prApproved') : r.status === 'rejected' ? t('prRejected') : t('prWithdrawn');
+  const placeOf = (r: ProjectRequest, short: boolean) => (r.source === 'direct' ? t('prOutsidePlan') : `${short ? '' : `${r.portfolio} › ${r.program} · `}${r.planProject ?? t('planProgramOnly', { name: r.program ?? '' })}`);
+  const approve = (r: ProjectRequest) =>
+    act(
+      () => api.post<{ projectId?: number; waitsFor?: string | null }>(decideUrl(r), { approve: true }),
+      (res) => (res.projectId ? t('prApprovedToast') : t('prPassedOn', { who: who(res.waitsFor ?? null) })),
+    );
+  const reject = (r: ProjectRequest, note: string) => act(() => api.post(decideUrl(r), { approve: false, note }), () => t('prRejectedToast'));
+  const viewed = rows.find((r) => keyOf(r) === viewing);
   const waiting = rows.filter((r) => r.status === 'pending').length;
   return (
     <section className="panel pr-list enter" aria-label={t('prTitle', { n: waiting })}>
@@ -84,11 +96,13 @@ export function ProjectRequests({ programId, pendingOnly, mineOnly, version = 0,
         {rows.map((r) => {
           const dept = meta.departments.find((d) => d.id === r.departmentId);
           const key = keyOf(r);
-          const place = r.source === 'direct' ? t('prOutsidePlan') : `${programId ? '' : `${r.portfolio} › ${r.program} · `}${r.planProject ?? t('planProgramOnly', { name: r.program ?? '' })}`;
+          const place = placeOf(r, !!programId);
           return (
             <li key={key} className="pr-row" data-status={r.status} data-mine={r.mine || undefined}>
               <div className="pr-main">
-                <strong dir="auto">{r.name}</strong>
+                <button type="button" className="pr-name" dir="auto" title={t('prViewHint')} onClick={() => setViewing(key)}>
+                  {r.name}
+                </button>
                 <span className="muted">
                   {place}
                   {dept ? ` · ${deptName(dept, lang)}` : ''}
@@ -118,6 +132,9 @@ export function ProjectRequests({ programId, pendingOnly, mineOnly, version = 0,
               </div>
               <div className="pr-actions">
                 <span className={`tag${r.status === 'rejected' ? ' tag-bad' : r.status === 'approved' ? ' tag-ok' : ''}`}>{status(r)}</span>
+                <button type="button" className="btn btn-sm pr-view" title={t('prViewHint')} onClick={() => setViewing(key)}>
+                  <Eye size={15} aria-hidden /> {t('prView')}
+                </button>
                 {r.status === 'approved' && r.projectId && (
                   <a className="btn btn-ghost btn-sm" href={`#/projects/${r.projectId}/plan`}>
                     {t('prOpen')} <ArrowSquareOut size={13} aria-hidden />
@@ -128,16 +145,7 @@ export function ProjectRequests({ programId, pendingOnly, mineOnly, version = 0,
                     <button className="btn btn-sm" disabled={busy} onClick={() => setRejecting(key)}>
                       <X size={14} aria-hidden /> {t('prReject')}
                     </button>
-                    <button
-                      className="btn btn-primary btn-sm"
-                      disabled={busy}
-                      onClick={() =>
-                        act(
-                          () => api.post<{ projectId?: number; waitsFor?: string | null }>(decideUrl(r), { approve: true }),
-                          (res) => (res.projectId ? t('prApprovedToast') : t('prPassedOn', { who: who(res.waitsFor ?? null) })),
-                        )
-                      }
-                    >
+                    <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => approve(r)}>
                       <Check size={14} aria-hidden /> {t('prApprove')}
                     </button>
                   </>
@@ -154,7 +162,7 @@ export function ProjectRequests({ programId, pendingOnly, mineOnly, version = 0,
                   <button className="btn btn-sm" onClick={() => (setRejecting(null), setReason(''))}>
                     {t('cancel')}
                   </button>
-                  <button className="btn btn-danger btn-sm" disabled={busy || reason.trim().length < 3} onClick={() => act(() => api.post(decideUrl(r), { approve: false, note: reason }), () => t('prRejectedToast'))}>
+                  <button className="btn btn-danger btn-sm" disabled={busy || reason.trim().length < 3} onClick={() => reject(r, reason)}>
                     {t('prReject')}
                   </button>
                 </div>
@@ -163,6 +171,16 @@ export function ProjectRequests({ programId, pendingOnly, mineOnly, version = 0,
           );
         })}
       </ul>
+      {viewed && (
+        <ProjectRequestView
+          request={viewed}
+          place={placeOf(viewed, false)}
+          status={status(viewed)}
+          busy={busy}
+          onClose={() => setViewing(null)}
+          onDecide={(yes, note) => (yes ? approve(viewed) : reject(viewed, note ?? ''))}
+        />
+      )}
     </section>
   );
 }
