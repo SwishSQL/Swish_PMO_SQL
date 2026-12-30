@@ -1668,6 +1668,22 @@ test('change requests: after the baseline, scope, cost and schedule change only 
   // The request (the form). A team member may ask. Nothing moves yet.
   assert.equal((await pm('PATCH', `/api/tasks/${gate1.id}`, { assigneeId: ids.member })).status, 200, 'the member has work in it');
   assert.equal((await member('POST', `/api/projects/${pid}/changes`, { description: 'x', reason: 'Because of the supplier' })).status, 400, 'a description');
+  // The two project dates are the whole project's. A finish before the last work of the plan (or a start after the
+  // first) would be approved and change nothing, so it is refused with the work in the way; naming a milestone on
+  // the request moves none. With that work moved in the same request, the same finish is fine.
+  const lastGate = p.tasks.find((t: any) => t.name === 'Closure gate');
+  assert.equal(lastGate.endDate, addDays(sun, 59), 'the last work of the plan');
+  const early = await member('POST', `/api/projects/${pid}/changes`, { description: 'Bring the last gate forward', reason: 'Ready early', milestoneId: lastGate.id, changes: { endDate: addDays(sun, 50) } });
+  assert.equal(early.status, 400, JSON.stringify(early.body));
+  assert.match(early.body.error, /until .*"Closure gate".*cannot finish before it/);
+  const lateStart = await member('POST', `/api/projects/${pid}/changes`, { description: 'Start later', reason: 'Team busy', changes: { startDate: addDays(sun, 5) } });
+  assert.equal(lateStart.status, 400, JSON.stringify(lateStart.body));
+  assert.match(lateStart.body.error, /cannot start after it/);
+  const fits = await member('POST', `/api/projects/${pid}/changes`, { description: 'Bring the last gate forward', reason: 'Ready early', changes: { endDate: addDays(sun, 50), milestones: [{ taskId: lastGate.id, action: 'move', to: addDays(sun, 50) }] } });
+  assert.equal(fits.status, 201, JSON.stringify(fits.body));
+  assert.equal((await member('POST', `/api/changes/${fits.body.id}/withdraw`)).status, 200);
+  assert.equal((await owner('DELETE', `/api/changes/${fits.body.id}`)).status, 200, 'out of the log, so the numbering below is as it was');
+
   let since = mails.length;
   const cr = await member('POST', `/api/projects/${pid}/changes`, {
     description: 'Move gate one and extend the project',

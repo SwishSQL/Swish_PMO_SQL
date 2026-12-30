@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Check, ClockCounterClockwise, Lock, Plus, Trash, X } from '@phosphor-icons/react';
 import type { ChangeArea, ChangeRequest, FollowUpRequest, ProjectDetail, ProposedChanges, RequestSla } from '../../shared/types';
+import { projectDateClash } from '../../shared/changeDates';
 import { api } from '../api';
 import { useApp, useLoad, useToast } from '../lib/app';
 import { useT } from '../lib/i18n';
@@ -197,14 +198,10 @@ function NewChangeDialog({ detail, onClose, onCreated }: { detail: ProjectDetail
     added.some((m) => m.name.trim() && m.date);
   // Scope or schedule with no new value needs the milestone it is about (the server asks the same).
   const needsMilestone = !proposes && !milestoneId && (areas.includes('scope') || areas.includes('schedule'));
-  const missing = [description.trim().length < 3 && t('cr_description'), reason.trim().length < 3 && t('cr_reason'), needsMilestone && t('cr_milestoneField'), dates.some(bad) && t('cr_badDate')].filter(Boolean) as string[];
 
-  const submit = async () => {
-    // Without a milestone or a new value the change log cannot say what the request is about: ask before sending (a process change is still allowed).
-    if (!proposes && !milestoneId && !window.confirm(t('cr_noChangeConfirm'))) return;
-    setBusy(true);
-    setErr(null);
-    const changes: ProposedChanges & Record<string, unknown> = {};
+  // What the request proposes, as it is sent.
+  const proposed = (): ProposedChanges => {
+    const changes: ProposedChanges = {};
     if (startDate) changes.startDate = startDate;
     if (endDate) changes.endDate = endDate;
     if (budget.trim()) changes.budget = Number(budget);
@@ -214,8 +211,35 @@ function NewChangeDialog({ detail, onClose, onCreated }: { detail: ProjectDetail
     if (ms.length) changes.milestones = ms.map((m) => ({ taskId: Number(m.taskId), action: m.action, to: m.action === 'move' ? m.to : undefined }));
     const nm = added.filter((m) => m.name.trim() && m.date);
     if (nm.length) changes.newMilestones = nm.map((m) => ({ name: m.name.trim(), date: m.date, parentId: m.parentId ? Number(m.parentId) : null }));
+    return changes;
+  };
+  // The two project dates are the whole project's: the plan must fit inside them (the server refuses the same).
+  const clash = projectDateClash(detail.tasks, proposed());
+  const clashNote = (k: 'cr_endBeforePlan' | 'cr_startAfterPlan', it: { name: string; date: string } | null) => (it ? t(k, { date: fmtDate(it.date, lang, true), name: it.name }) : null);
+  const missing = [
+    description.trim().length < 3 && t('cr_description'),
+    reason.trim().length < 3 && t('cr_reason'),
+    needsMilestone && t('cr_milestoneField'),
+    dates.some(bad) && t('cr_badDate'),
+    (clash.start || clash.end) && t('cr_planFit'),
+  ].filter(Boolean) as string[];
+
+  // The milestone the request is about is moved right where it is chosen: the same line as in the list further down.
+  const picked = milestones.find((x) => x.id === milestoneId);
+  const pickedRow = moves.find((m) => m.taskId === milestoneId);
+  const setPickedDate = (to: string) => {
+    if (!picked) return;
+    if (!to) setMoves(moves.filter((m) => m !== pickedRow));
+    else setMoves(pickedRow ? moves.map((m) => (m === pickedRow ? { ...m, action: 'move' as const, to } : m)) : [...moves, { taskId: picked.id, action: 'move', to }]);
+  };
+
+  const submit = async () => {
+    // Without a milestone or a new value the change log cannot say what the request is about: ask before sending (a process change is still allowed).
+    if (!proposes && !milestoneId && !window.confirm(t('cr_noChangeConfirm'))) return;
+    setBusy(true);
+    setErr(null);
     try {
-      onCreated(await api.post<ChangeRequest>(`/api/projects/${p.id}/changes`, { description, reason, actions, actionsDate: actionsDate || null, areas, changes, milestoneId: milestoneId || null }));
+      onCreated(await api.post<ChangeRequest>(`/api/projects/${p.id}/changes`, { description, reason, actions, actionsDate: actionsDate || null, areas, changes: proposed(), milestoneId: milestoneId || null }));
     } catch (e) {
       setErr((e as Error).message);
       setBusy(false);
@@ -249,7 +273,7 @@ function NewChangeDialog({ detail, onClose, onCreated }: { detail: ProjectDetail
       }
     >
       <div className="form-grid">
-        <Field label={t('cr_milestoneField')} hint={t('cr_milestoneHint')} className="span-2">
+        <Field label={t('cr_milestoneField')} hint={t('cr_milestoneHint')}>
           <select className="select" value={milestoneId} onChange={(e) => setMilestoneId(e.target.value ? Number(e.target.value) : '')}>
             <option value="">{t('cr_noMilestone')}</option>
             {milestones.map((x) => (
@@ -258,6 +282,9 @@ function NewChangeDialog({ detail, onClose, onCreated }: { detail: ProjectDetail
               </option>
             ))}
           </select>
+        </Field>
+        <Field label={t('cr_milestoneDate')} hint={picked ? (pickedRow?.action === 'cancel' ? t('cr_milestoneCancelled') : t('cr_milestoneNow', { v: fmtDate(picked.endDate, lang, true) })) : t('cr_milestoneDateHint')}>
+          <DateInput className="input" min="2000-01-01" max="2100-12-31" disabled={!picked || pickedRow?.action === 'cancel'} value={pickedRow?.action === 'move' ? pickedRow.to : ''} onChange={(e) => setPickedDate(e.target.value)} />
         </Field>
         <Field label={t('cr_requestedBy')}>
           <input className="input" value={meta.me.name} disabled readOnly />
@@ -287,10 +314,10 @@ function NewChangeDialog({ detail, onClose, onCreated }: { detail: ProjectDetail
       <h3 className="cr-section">{t('cr_proposed')}</h3>
       <p className="muted" style={{ fontSize: 13, marginTop: 0 }}>{t('cr_proposedHint')}</p>
       <div className="form-grid">
-        <Field label={t('cr_newStart')} hint={t('cr_now', { v: fmtDate(p.startDate, lang, true) })}>
+        <Field label={t('cr_newStart')} hint={t('cr_projectNow', { v: fmtDate(p.startDate, lang, true) })} warn={clashNote('cr_startAfterPlan', clash.start)}>
           <DateInput className="input" min="2000-01-01" max="2100-12-31" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
         </Field>
-        <Field label={t('cr_newEnd')} hint={t('cr_now', { v: fmtDate(p.endDate, lang, true) })}>
+        <Field label={t('cr_newEnd')} hint={t('cr_projectNow', { v: fmtDate(p.endDate, lang, true) })} warn={clashNote('cr_endBeforePlan', clash.end)}>
           <DateInput className="input" min="2000-01-01" max="2100-12-31" value={endDate} onChange={(e) => setEndDate(e.target.value)} />
         </Field>
         <Field label={t('cr_newBudget')} hint={t('cr_now', { v: p.budget === null ? '-' : fmtNumber(p.budget, lang) })}>
@@ -438,8 +465,8 @@ function ChangeDialog({ change: c, detail, canKeep, onClose, onChanged, onDelete
 
   const rows: { what: string; now: string; next: string }[] = [];
   const ch = c.changes;
-  if (ch.startDate) rows.push({ what: t('start'), now: d(c.before.startDate), next: d(ch.startDate) });
-  if (ch.endDate) rows.push({ what: t('finish'), now: d(c.before.endDate), next: d(ch.endDate) });
+  if (ch.startDate) rows.push({ what: t('cr_projectStart'), now: d(c.before.startDate), next: d(ch.startDate) });
+  if (ch.endDate) rows.push({ what: t('cr_projectFinish'), now: d(c.before.endDate), next: d(ch.endDate) });
   if (ch.budget !== undefined) rows.push({ what: t('budget'), now: c.before.budget == null ? '-' : fmtNumber(c.before.budget, lang), next: ch.budget == null ? '-' : fmtNumber(ch.budget, lang) });
   if (ch.scope !== undefined) rows.push({ what: t('scope'), now: c.before.scope || '-', next: ch.scope || '-' });
   if (ch.objective !== undefined) rows.push({ what: t('objective'), now: c.before.objective || '-', next: ch.objective || '-' });

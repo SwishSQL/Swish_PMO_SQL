@@ -4,6 +4,7 @@ import { date, optStr, str } from './validate';
 import { pushSuccessors } from './plan';
 import { resync } from './service';
 import { hasPermSql } from './visibility';
+import { projectDateClash } from '../shared/changeDates';
 import type { ChangeArea, ChangeRequest, ProposedChanges } from '../shared/types';
 
 // Change requests: the formal change process. A change to the scope, cost or schedule of a project is written on
@@ -79,14 +80,14 @@ export async function cleanChanges(q: Queryable, projectId: number, raw: any): P
   const given = (k: string) => raw && raw[k] !== undefined && raw[k] !== '';
 
   if (given('startDate')) {
-    const v = date(raw.startDate, 'New start date');
+    const v = date(raw.startDate, 'New project start date');
     if (v !== p.start_date) ((changes.startDate = v), (snapshot.startDate = p.start_date), areas.add('schedule'));
   }
   if (given('endDate')) {
-    const v = date(raw.endDate, 'New end date');
+    const v = date(raw.endDate, 'New project finish date');
     if (v !== p.end_date) ((changes.endDate = v), (snapshot.endDate = p.end_date), areas.add('schedule'));
   }
-  if ((changes.startDate ?? p.start_date) > (changes.endDate ?? p.end_date)) throw new HttpError(400, 'The new end date is before the start.');
+  if ((changes.startDate ?? p.start_date) > (changes.endDate ?? p.end_date)) throw new HttpError(400, 'The new project finish date is before the start.');
   if (raw && 'budget' in raw && raw.budget !== undefined) {
     const v = raw.budget === '' || raw.budget === null ? null : Number(raw.budget);
     if (v !== null && (!Number.isFinite(v) || v < 0)) throw new HttpError(400, 'The new budget must be a positive number.');
@@ -145,6 +146,17 @@ export async function cleanChanges(q: Queryable, projectId: number, raw: any): P
     }
     areas.add('scope');
   }
+
+  // The project's dates are the reach of its plan: a start after its first work, or a finish before its last, would
+  // be approved and change nothing. Refused here, with the work in the way: usually it is a milestone that was meant.
+  if (changes.startDate || changes.endDate) {
+    const { rows: plan } = await q.query('SELECT id, parent_id, kind, name, start_date, end_date, status, system_key FROM tasks WHERE project_id = $1', [projectId]);
+    const tasks = plan.map((t) => ({ id: t.id, parentId: t.parent_id ?? null, kind: t.kind, name: t.name, startDate: t.start_date, endDate: t.end_date, status: t.status, systemKey: t.system_key ?? null }));
+    const clash = projectDateClash(tasks, changes);
+    const instead = 'This date is the whole project\'s. To move a milestone, give its new date under "Milestones: new date or cancel".';
+    if (clash.end) throw new HttpError(400, `The plan has work until ${clash.end.date} ("${clash.end.name}"): the project cannot finish before it. ${instead}`);
+    if (clash.start) throw new HttpError(400, `The plan has work from ${clash.start.date} ("${clash.start.name}"): the project cannot start after it. ${instead}`);
+  }
   return { changes, snapshot, areas: [...areas] };
 }
 
@@ -165,7 +177,9 @@ export async function changeApprovers(q: Queryable): Promise<number[]> {
 
 /**
  * Applies an approved change inside the caller's transaction, and says what it did. A milestone that is no longer
- * in the plan is skipped (and said so). New dates become the approved ones: the baseline follows them.
+ * in the plan is skipped (and said so). New dates become the approved ones: the baseline follows them. The project's
+ * own dates are said as they stand afterwards: they follow the reach of the plan, so a request written before that
+ * was checked may ask for a finish the plan does not allow.
  */
 export async function applyChange(q: Queryable, projectId: number, cr: ChangeRequest, decidedBy: number): Promise<string[]> {
   const done: string[] = [];
@@ -174,8 +188,8 @@ export async function applyChange(q: Queryable, projectId: number, cr: ChangeReq
   const sets: string[] = [];
   const vals: unknown[] = [projectId];
   const set = (col: string, v: unknown) => (vals.push(v), sets.push(`${col} = $${vals.length}`));
-  if (c.startDate) (set('start_date', c.startDate), set('baseline_start', c.startDate), done.push(`Start date set to ${c.startDate}`));
-  if (c.endDate) (set('end_date', c.endDate), set('baseline_end', c.endDate), done.push(`End date set to ${c.endDate}`));
+  if (c.startDate) (set('start_date', c.startDate), set('baseline_start', c.startDate));
+  if (c.endDate) (set('end_date', c.endDate), set('baseline_end', c.endDate));
   if (c.budget !== undefined) (set('budget', c.budget), done.push(c.budget === null ? 'Budget cleared' : `Budget set to ${c.budget}`));
   if (c.scope !== undefined) (set('scope', c.scope || null), done.push('Scope updated'));
   if (c.objective !== undefined) (set('objective', c.objective || null), done.push('Objective updated'));
@@ -215,7 +229,11 @@ export async function applyChange(q: Queryable, projectId: number, cr: ChangeReq
     done.push(`Milestone "${m.name}" added for ${m.date}`);
   }
   await resync(q, projectId);
-  return done;
+  if (!c.startDate && !c.endDate) return done;
+  const { rows: now } = await q.query('SELECT start_date, end_date FROM projects WHERE id = $1', [projectId]);
+  const said = (what: 'start' | 'finish', asked: string, is: string) =>
+    asked === is ? `Project ${what} set to ${asked}` : `Project ${what} asked for ${asked}: it is ${is}, where the plan ${what === 'start' ? 'starts' : 'ends'}${c.milestones?.length ? '' : '. This request moved no milestone'}`;
+  return [...(c.startDate ? [said('start', c.startDate, now[0].start_date)] : []), ...(c.endDate ? [said('finish', c.endDate, now[0].end_date)] : []), ...done];
 }
 
 /** The next number in the project's change log (CR-001, CR-002...). */
