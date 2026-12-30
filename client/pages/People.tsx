@@ -24,9 +24,9 @@ import {
   UserPlus,
   TreeStructure,
 } from '@phosphor-icons/react';
-import type { DirectoryEntry, Permission, ProjectSummary, RoleDef, RoleKind, User } from '../../shared/types';
+import type { Capability, DirectoryEntry, Permission, ProjectSummary, RoleDef, RoleKind, User } from '../../shared/types';
 import { rolesOf } from '../../shared/types';
-import { PERMISSIONS, COMPANY_DOMAIN, MEMBER_ROLE_ID, PM_ROLE_ID, isCompanyEmail, listedUnder } from '../../shared/permissions';
+import { PERMISSIONS, COMPANY_DOMAIN, MEMBER_ROLE_ID, PM_ROLE_ID, PROGRAM_ROLE_ID, PORTFOLIO_LISTING_ID, isCompanyEmail, listedUnder } from '../../shared/permissions';
 import { api } from '../api';
 import { navigate, useApp, useLoad, useToast } from '../lib/app';
 import { useT } from '../lib/i18n';
@@ -261,18 +261,41 @@ function UsersTab() {
   // The role picked to filter by counts while it is still on its line: one whose kind changed, or that was deleted
   // meanwhile, must not leave the list empty with nothing shown as picked.
   const companyFilter = companyRoles.some((r) => r.id === companyPick) ? companyPick : 'all';
-  const systemFilter = systemRoles.some((r) => r.id === systemPick) ? systemPick : 'all';
   const [query, setQuery] = useState('');
   const [link, setLink] = useState<IssuedLink | null>(null);
   const { data: projects } = useLoad(() => api.get<ProjectSummary[]>('/api/projects'), [], 'projects-all');
+  const { data: plan } = useLoad(() => api.get<Capability[]>('/api/transformation'), [], 'plan');
 
   // Projects each person manages: the quickest read of who carries the load.
   const projectCount = new Map<number, number>();
   for (const p of projects ?? []) if (p.managerId) projectCount.set(p.managerId, (projectCount.get(p.managerId) ?? 0) + 1);
+  // The portfolios and the programs each person is named manager of, by name (Portfolio, Managers).
+  const portfoliosOf = new Map<number, string[]>();
+  const programsOf = new Map<number, string[]>();
+  const named = (m: Map<number, string[]>, id: number | null, name: string) => {
+    if (id) m.set(id, [...(m.get(id) ?? []), name]);
+  };
+  for (const c of plan ?? []) {
+    named(portfoliosOf, c.managerUserId, c.name);
+    for (const d of c.dimensions) named(programsOf, d.managerUserId, d.name);
+  }
+  const runs = (u: User) => ({ projects: projectCount.get(u.id) ?? 0, programs: programsOf.get(u.id)?.length ?? 0, portfolios: portfoliosOf.get(u.id)?.length ?? 0 });
+  // The two lines of the filter. Portfolio manager is no role of the system (the manager is named on the portfolio):
+  // it is a line of its own here once the plan has portfolios, unless a role was made by hand under that name.
+  const companyLine = companyRoles.map((r) => ({ id: r.id, label: roleLabel(r) }));
+  const portfolioIsRole = systemRoles.some((r) => r.id === PORTFOLIO_LISTING_ID);
+  const systemLine = [
+    ...systemRoles.map((r) => ({ id: r.id, label: roleLabel(r) })),
+    ...((plan ?? []).length > 0 && !portfolioIsRole ? [{ id: PORTFOLIO_LISTING_ID, label: t('role_portfolioManager') }] : []),
+  ];
+  const systemFilter = systemLine.some((r) => r.id === systemPick) ? systemPick : 'all';
+  const systemLabel = systemLine.find((r) => r.id === systemFilter)?.label ?? '';
+  // Said under the filter while it lists someone the role is not ticked for.
+  const listedNote = systemFilter === PM_ROLE_ID ? 'us_pmListed' : systemFilter === PROGRAM_ROLE_ID ? 'us_programListed' : systemFilter === PORTFOLIO_LISTING_ID ? 'us_portfolioListed' : null;
   const shown = meta.users
     .filter((u) => companyFilter === 'all' || u.companyRoleId === companyFilter)
-    // Under Project manager is also whoever runs a project today, ticked or not (listing only, no permission).
-    .filter((u) => systemFilter === 'all' || listedUnder(u, systemFilter, projectCount.get(u.id) ?? 0))
+    // Under a system role is also whoever does that work today, ticked or not (listing only, no permission).
+    .filter((u) => systemFilter === 'all' || listedUnder(u, systemFilter, runs(u)))
     // Name, email, title or department: any part of it, in any case.
     .filter((u) => {
       const q = query.trim().toLowerCase();
@@ -400,8 +423,8 @@ function UsersTab() {
       <div className="role-filters">
         {(
           [
-            ['company', t('us_companyRoles'), companyRoles, companyFilter, setCompanyFilter, (u: User, id: string) => u.companyRoleId === id],
-            ['system', t('us_systemRoles'), systemRoles, systemFilter, setSystemFilter, (u: User, id: string) => listedUnder(u, id, projectCount.get(u.id) ?? 0)],
+            ['company', t('us_companyRoles'), companyLine, companyFilter, setCompanyFilter, (u: User, id: string) => u.companyRoleId === id],
+            ['system', t('us_systemRoles'), systemLine, systemFilter, setSystemFilter, (u: User, id: string) => listedUnder(u, id, runs(u))],
           ] as const
         ).map(([kind, label, list, value, setValue, holds]) => (
           <div key={kind} className="role-filter">
@@ -416,7 +439,7 @@ function UsersTab() {
                   value: r.id,
                   label: (
                     <>
-                      {roleLabel(r)}
+                      {r.label}
                       <span className="role-filter-n num">{meta.users.filter((u) => holds(u, r.id)).length}</span>
                     </>
                   ),
@@ -425,7 +448,7 @@ function UsersTab() {
             />
           </div>
         ))}
-        {systemFilter === PM_ROLE_ID && shown.some((u) => !u.roleIds.includes(PM_ROLE_ID)) && <em className="hint role-filter-note">{t('us_pmListed')}</em>}
+        {listedNote && shown.some((u) => !u.roleIds.includes(systemFilter)) && <em className="hint role-filter-note">{t(listedNote)}</em>}
       </div>
       <div className="filters">
         <div className="search" style={{ flex: '1 1 240px', maxWidth: 360 }}>
@@ -463,9 +486,9 @@ function UsersTab() {
         <Empty
           title={t(companyFilter !== 'all' && systemFilter !== 'all' && !query.trim() ? 'us_noneBoth' : 'us_none', {
             company: roleName(companyFilter, lang) ?? '',
-            system: roleName(systemFilter, lang) ?? '',
+            system: systemLabel,
           })}
-          body={t(companyFilter !== 'all' && systemFilter !== 'all' ? 'us_noneBothBody' : 'us_noneBody')}
+          body={t(companyFilter === 'all' || systemFilter === 'all' ? 'us_noneBody' : systemFilter === PORTFOLIO_LISTING_ID && !portfolioIsRole ? 'us_noneBothPortfolio' : 'us_noneBothBody')}
           action={
             <button
               className="btn btn-sm"
@@ -484,6 +507,8 @@ function UsersTab() {
         {shown.map((u, i) => {
           const d = dept(u.departmentId);
           const led = projectCount.get(u.id) ?? 0;
+          const programs = programsOf.get(u.id) ?? [];
+          const portfolios = portfoliosOf.get(u.id) ?? [];
           const isOwnerCard = u.owner;
           return (
             <article key={u.id} className="person-card spotlight enter" data-inactive={!u.active} style={stagger(i)} onPointerMove={spotlight}>
@@ -526,6 +551,16 @@ function UsersTab() {
                     </span>
                   )}
                   {led > 0 && <span className="tag num">{t('leads', { n: led })}</span>}
+                  {programs.length > 0 && (
+                    <span className="tag num" title={programs.join(' · ')}>
+                      {t('leadsPrograms', { n: programs.length })}
+                    </span>
+                  )}
+                  {portfolios.length > 0 && (
+                    <span className="tag num" title={portfolios.join(' · ')}>
+                      {t('leadsPortfolios', { n: portfolios.length })}
+                    </span>
+                  )}
                   {u.active && startsInOwnDept(u) && !meta.departments.some((x) => x.headUserId === u.id) && (
                     <span className="tag tag-warn" title={t('headNotLinkedHint')}>
                       {t('headNotLinked')}

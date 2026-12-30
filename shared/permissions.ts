@@ -38,6 +38,14 @@ export const ADMIN_ROLE_ID = 'admin';
 export const MEMBER_ROLE_ID = 'member';
 /** The system role of a project manager. */
 export const PM_ROLE_ID = 'pm';
+/** The system role of a program manager. */
+export const PROGRAM_ROLE_ID = 'program_manager';
+/**
+ * Portfolio manager in the list of people. It is not a role of the system: a portfolio's manager is the person named
+ * on the portfolio (Portfolio, Managers). The line of system roles lists them all the same, under this id: the one a
+ * role made by hand with that name would get, which then takes this place.
+ */
+export const PORTFOLIO_LISTING_ID = 'portfolio-manager';
 export const COMPANY_DOMAIN = '@swishhh.net';
 
 /** Shortest password accepted, the same rule as the old Execution Framework tracker. */
@@ -92,14 +100,26 @@ export const DEFAULT_ROLES: { id: string; name: string; nameAr: string; kind: Ro
   { id: MEMBER_ROLE_ID, name: 'Team member', nameAr: 'عضو فريق', kind: 'company', permissions: ['projects.edit_own'] },
 ];
 
+/** What a person runs today, by the names on the projects, the programs and the portfolios. */
+export interface Runs {
+  projects: number;
+  programs: number;
+  portfolios: number;
+}
+
 /**
  * Whether a person is listed under a system role in the list of people (Users, the line of system roles): the roles
- * ticked for them, and under Project manager also whoever runs a project today, ticked or not. A department head who
- * runs projects is then found under Department head and Project manager together. Listing only: it gives no
- * permission, and what a person may do is still their roles alone.
+ * ticked for them, and also whoever does the work today, ticked or not: under Project manager whoever runs a project,
+ * under Program manager whoever is named manager of a program, under Portfolio manager whoever is named manager of a
+ * portfolio. A department head who runs projects is then found under Department head and Project manager together.
+ * Listing only: it gives no permission, and what a person may do is still their roles alone.
  */
-export function listedUnder(u: { roleIds: string[] }, roleId: string, projectsLed: number): boolean {
-  return u.roleIds.includes(roleId) || (roleId === PM_ROLE_ID && projectsLed > 0);
+export function listedUnder(u: { roleIds: string[] }, roleId: string, runs: Runs): boolean {
+  if (u.roleIds.includes(roleId)) return true;
+  if (roleId === PM_ROLE_ID) return runs.projects > 0;
+  if (roleId === PROGRAM_ROLE_ID) return runs.programs > 0;
+  if (roleId === PORTFOLIO_LISTING_ID) return runs.portfolios > 0;
+  return false;
 }
 
 /** Names (lower case) of the roles that are positions in the company: an existing system is sorted by them once. */
