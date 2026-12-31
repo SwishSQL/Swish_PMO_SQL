@@ -26,6 +26,7 @@ import { loadHolidays } from '../calendar';
 import { appBase, mailDiagnostics, mailEnabled, sendMail, setupEmail, testEmail } from '../mail';
 import { syncStaffFromAccount } from '../orgSync';
 import { notify } from '../notify';
+import { actsFor } from '../delegate';
 
 export const metaRouter = Router();
 
@@ -84,6 +85,7 @@ metaRouter.get(
       isOwner: isOwner(req.user!.email),
       canManageUsers: canManageAccounts(req),
       managesPlan: (await db.query('SELECT TOP (1) x.n FROM (SELECT 1 AS n FROM capabilities WHERE manager_user_id = $1 UNION ALL SELECT 1 FROM dimensions WHERE manager_user_id = $1) x', [req.user!.id])).rows.length > 0,
+      actsFor: await actsFor(db, req.user!.id),
       mustChangePassword: Boolean(sec[0]?.temp_password),
       emailSignIn: mailEnabled(),
       roles: roles.rows.map(mapRole),

@@ -6,6 +6,7 @@ import { importPlan, loadPlan, planLinks, readPlanWorkbook } from '../transforma
 import { planScope } from '../planScope';
 import { notify } from '../notify';
 import { permissionsOf } from '../roles';
+import { CEO_DELEGATE } from '../delegate';
 
 // The transformation plan on the Portfolio: Capability > Dimension > plan project > the system's projects.
 export const transformationRouter = Router();
@@ -171,7 +172,10 @@ transformationRouter.put(
   }),
 );
 
-/** The named top steps of the escalation ladder (IBE and CEO): read by the PMO, set by the PMO. */
+/**
+ * The named top steps of the escalation ladder (IBE and CEO), and the one person who approves in the CEO's place
+ * (ceo_delegate, see server/delegate.ts): read by the PMO, set by the PMO.
+ */
 transformationRouter.get(
   '/ladder-roles',
   route(async (req, res) => {
@@ -184,9 +188,18 @@ transformationRouter.put(
   '/ladder-roles',
   route(async (req, res) => {
     pmoOnly(req);
-    for (const key of ['ibe', 'ceo']) {
+    for (const key of ['ibe', 'ceo', CEO_DELEGATE]) {
       if (!(key in (req.body ?? {}))) continue;
       const userId = req.body[key] ? Number(req.body[key]) : null;
+      if (userId !== null) {
+        const { rows: u } = await db.query('SELECT 1 FROM users WHERE id = $1 AND active = 1', [userId]);
+        if (!u.length) throw new HttpError(400, 'Choose an active person.');
+      }
+      // Standing in for oneself means nothing: the two are different people.
+      if (userId !== null && (key === 'ceo' || key === CEO_DELEGATE)) {
+        const { rows: other } = await db.query('SELECT user_id FROM ladder_roles WHERE [key] = $1', [key === 'ceo' ? CEO_DELEGATE : 'ceo']);
+        if (other[0]?.user_id === userId) throw new HttpError(400, 'The CEO and the one who approves in their place are two different people.');
+      }
       const { rows: was } = await db.query('SELECT user_id FROM ladder_roles WHERE [key] = $1', [key]);
       await db.query(
         `UPDATE ladder_roles SET user_id = $2 WHERE [key] = $1;

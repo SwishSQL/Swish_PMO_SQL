@@ -3753,6 +3753,110 @@ test('a project closes once everyone the PMO named has signed it off', async () 
   assert.deepEqual(closed.closure.signoffs.map((x: any) => x.decision), ['approve', 'approve']);
 });
 
+test('one person named by the PMO approves in the CEO\'s place: only what waits for the CEO by name, approving only, and said so', async () => {
+  const notesOf = async (c: Call) => {
+    const n = (await c('GET', '/api/notifications')).body;
+    return (n.items ?? n) as any[];
+  };
+  const actionsOf = async (c: Call) => ((await c('GET', '/api/my-actions')).body as any[]).map((a) => a.key as string);
+  const people = (await owner('GET', '/api/meta')).body.users;
+  const nameOf = (id: number) => people.find((u: any) => u.id === id).name as string;
+  const was = (await owner('GET', '/api/ladder-roles')).body;
+
+  // The PMO names the CEO, and one other person who approves in their place.
+  assert.equal((await pm('PUT', '/api/ladder-roles', { ceo_delegate: ids.member })).status, 403, 'the PMO names them');
+  assert.equal((await owner('PUT', '/api/ladder-roles', { ceo: ids.head })).status, 200);
+  assert.equal((await owner('PUT', '/api/ladder-roles', { ceo_delegate: ids.head })).status, 400, 'not the CEO themselves');
+  assert.equal((await owner('PUT', '/api/ladder-roles', { ceo_delegate: 999999 })).status, 400);
+  assert.equal((await member('GET', '/api/meta')).body.actsFor, null, 'nobody yet');
+  assert.equal((await owner('PUT', '/api/ladder-roles', { ceo_delegate: ids.member })).body.ceo_delegate, ids.member);
+  assert.deepEqual((await member('GET', '/api/meta')).body.actsFor, { id: ids.head, name: nameOf(ids.head) });
+  assert.equal((await outsider('GET', '/api/meta')).body.actsFor, null, 'one person only');
+  assert.equal((await head('GET', '/api/meta')).body.actsFor, null);
+  assert.ok((await notesOf(member)).some((n) => n.kind === 'ladder.role' && n.data.role === 'ceo_delegate'), 'they are told');
+
+  // 1. A change request at the head's step, in a department the CEO heads.
+  const mk = await owner('POST', '/api/projects', { name: 'Stood in for', departmentId: ids.deptA, managerId: ids.pm, sponsor: 'Sponsor', startDate: sun, endDate: addDays(sun, 10), noMilestones: true, milestones: [{ name: 'Only step', date: addDays(sun, 3) }] });
+  assert.equal(mk.status, 201, JSON.stringify(mk.body));
+  const P = mk.body.project.id;
+  const cr = await pm('POST', `/api/projects/${P}/changes`, { description: 'More budget for the pilot', reason: 'Prices went up', changes: { budget: 900 } });
+  assert.equal(cr.status, 201, JSON.stringify(cr.body));
+  assert.equal(cr.body.stage, 'head', 'it waits for the head of the department: the CEO');
+  assert.ok((await notesOf(member)).some((n) => n.kind === 'change.pending' && n.projectId === P), 'the one who stands in hears it waits');
+  assert.equal((await member('GET', '/api/change-requests/pending')).body.find((c: any) => c.id === cr.body.id)?.canDecide, true);
+  assert.ok((await actionsOf(member)).includes(`cr:${cr.body.id}`), 'and it is in their actions');
+  assert.ok(!(await actionsOf(outsider)).includes(`cr:${cr.body.id}`));
+  const decideCr = (c: Call, b: any) => c('POST', `/api/changes/${cr.body.id}/decide`, b);
+  assert.equal((await decideCr(outsider, { decision: 'approve' })).status, 403, 'nobody else');
+  const noReject = await decideCr(member, { decision: 'reject', note: 'Too expensive' });
+  assert.equal(noReject.status, 403);
+  assert.match(noReject.body.error, /only approve/);
+  assert.equal((await decideCr(member, { decision: 'hold' })).status, 403);
+  const okCr = await decideCr(member, { decision: 'approve' });
+  assert.equal(okCr.status, 200, JSON.stringify(okCr.body));
+  assert.deepEqual([okCr.body.stage, okCr.body.headByName], ['pmo', nameOf(ids.member)]);
+  assert.equal(okCr.body.headNote, `Approved by ${nameOf(ids.member)} on behalf of the CEO (${nameOf(ids.head)}).`);
+  assert.ok((await notesOf(head)).some((n) => n.kind === 'approval.on_behalf' && n.data.what === 'change' && n.data.code === cr.body.code && n.data.by === nameOf(ids.member)), 'the CEO is told');
+  assert.equal((await decideCr(member, { decision: 'approve' })).status, 403, 'the PMO\'s step is not the CEO\'s');
+
+  // 2. A new project at the step of a program the CEO manages.
+  const plan = (await owner('GET', '/api/transformation')).body;
+  const cap = plan[0];
+  const prog = cap.dimensions[0];
+  const setManager = (kind: 'dimension' | 'capability', id: number, userId: number | null) => owner('PUT', '/api/transformation/manager', { kind, id, userId });
+  assert.equal((await setManager('dimension', prog.id, ids.head)).status, 200);
+  assert.equal((await setManager('capability', cap.id, null)).status, 200);
+  const asked = await owner('POST', '/api/projects', { name: 'Stand-in pilot', departmentId: ids.deptA, sponsor: 'Sponsor', startDate: sun, endDate: addDays(sun, 40), programId: prog.id, managerId: ids.pm });
+  assert.equal(asked.status, 202, JSON.stringify(asked.body));
+  assert.deepEqual([asked.body.waitsAt, asked.body.waitsFor], ['program', nameOf(ids.head)]);
+  const rowFor = async (c: Call) => (await c('GET', `/api/project-requests?programId=${prog.id}`)).body.find((r: any) => r.id === asked.body.id);
+  assert.deepEqual([(await rowFor(member)).mine, (await rowFor(member)).onBehalf], [true, true], 'theirs, in the CEO\'s place');
+  assert.deepEqual([(await rowFor(head)).mine, (await rowFor(head)).onBehalf], [true, undefined], 'the CEO\'s own');
+  assert.equal(await rowFor(outsider), undefined);
+  assert.ok((await actionsOf(member)).includes(`newproj:plan:${asked.body.id}:program`));
+  assert.equal((await member('GET', `/api/project-requests/${asked.body.id}/form`)).status, 200, 'they read it before approving');
+  assert.equal((await outsider('GET', `/api/project-requests/${asked.body.id}/form`)).status, 404);
+  const decideNew = (c: Call, b: any) => c('POST', `/api/project-requests/${asked.body.id}/decide`, b);
+  assert.equal((await decideNew(outsider, { approve: true })).status, 403);
+  const noNo = await decideNew(member, { approve: false, note: 'Not this year' });
+  assert.equal(noNo.status, 403);
+  assert.match(noNo.body.error, /only approve/);
+  const okNew = await decideNew(member, { approve: true });
+  assert.equal(okNew.status, 200, JSON.stringify(okNew.body));
+  assert.ok(okNew.body.projectId, 'asked by the PMO: created once the manager\'s step is accepted');
+  assert.deepEqual((await rowFor(owner)).steps[0], { step: 'program', state: 'done', name: nameOf(ids.member), onBehalfOf: nameOf(ids.head) });
+  assert.ok((await notesOf(head)).some((n) => n.kind === 'approval.on_behalf' && n.data.what === 'project' && n.data.name === 'Stand-in pilot'));
+  assert.equal((await setManager('dimension', prog.id, prog.managerUserId)).status, 200);
+  assert.equal((await setManager('capability', cap.id, cap.managerUserId)).status, 200);
+
+  // 3. A closure the CEO is named to sign off.
+  for (const t of mk.body.tasks.filter((x: any) => x.kind !== 'summary' && !x.systemKey)) assert.equal((await owner('PATCH', `/api/tasks/${t.id}`, { status: 'done', progress: 100 })).status, 200);
+  assert.equal((await pm('PATCH', `/api/projects/${P}`, { stakeholders: nameOf(ids.head) })).status, 200);
+  assert.equal((await owner('PUT', `/api/projects/${P}/signoff`, { userIds: [ids.head] })).status, 200);
+  const close = await pm('POST', `/api/projects/${P}/closure-request?as=is`, { note: 'All delivered', ...closeDocs() });
+  assert.equal(close.status, 201, JSON.stringify(close.body));
+  const sign = (c: Call, b: any) => c('POST', `/api/closure-requests/${close.body.id}/signoff`, b);
+  assert.ok((await actionsOf(head)).includes(`sign:${close.body.id}`), 'it waits for the CEO');
+  assert.ok((await actionsOf(member)).includes(`signfor:${close.body.id}`), 'and for the one who signs in their place');
+  assert.equal((await sign(member, { decision: 'approve' })).status, 404, 'not named themselves');
+  assert.equal((await sign(outsider, { decision: 'approve', forCeo: true })).status, 404, 'nobody else signs for the CEO');
+  assert.equal((await sign(member, { decision: 'reject', note: 'Not ready yet', forCeo: true })).status, 403, 'approving only');
+  const signed = await sign(member, { decision: 'approve', forCeo: true });
+  assert.deepEqual([signed.status, signed.body.waiting], [200, 0]);
+  assert.equal((await sign(member, { decision: 'approve', forCeo: true })).status, 409, 'once');
+  const said = (await owner('GET', `/api/projects/${P}`)).body.closure.signoffs;
+  assert.deepEqual(said.map((x: any) => [x.userId, x.decision, x.by]), [[ids.head, 'approve', nameOf(ids.member)]], 'the CEO\'s sign-off, given by the one who stands in');
+  assert.ok(!(await actionsOf(head)).includes(`sign:${close.body.id}`), 'no longer waiting for the CEO');
+  assert.ok(!(await actionsOf(member)).includes(`signfor:${close.body.id}`));
+  assert.ok((await notesOf(head)).some((n) => n.kind === 'approval.on_behalf' && n.data.what === 'closure' && n.projectId === P));
+  assert.equal((await owner('POST', `/api/closure-requests/${close.body.id}/decide`, { decision: 'approve' })).status, 200, 'signed by all: the PMO closes it');
+
+  // Taken back: nothing of the CEO's is theirs any more.
+  assert.equal((await owner('PUT', '/api/ladder-roles', { ceo_delegate: null })).status, 200);
+  assert.equal((await member('GET', '/api/meta')).body.actsFor, null);
+  assert.equal((await owner('PUT', '/api/ladder-roles', { ceo: was.ceo ?? null })).status, 200);
+});
+
 test('key stakeholders join the team with their roles, and only they are named to sign the closure off', async () => {
   const people = (await owner('GET', '/api/meta')).body.users;
   const nameOf = (id: number) => people.find((u: any) => u.id === id).name;

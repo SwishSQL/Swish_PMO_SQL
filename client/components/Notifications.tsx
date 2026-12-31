@@ -209,7 +209,7 @@ function icon(kind: string) {
   if (kind === 'request.reminder') return <BellRinging size={16} />;
   if (kind === 'mention') return <At size={16} />;
   if (kind === 'team.added' || kind === 'owner.requested' || kind === 'owner.decided' || kind === 'task.assigned' || kind === 'project.assigned' || kind === 'project.plan_started' || kind === 'project.request' || kind === 'project.request_decided' || kind === 'project.owner') return <UserPlus size={16} />;
-  if (kind.startsWith('closure.') || kind.startsWith('change.')) return <SealCheck size={16} />;
+  if (kind.startsWith('closure.') || kind.startsWith('change.') || kind === 'approval.on_behalf') return <SealCheck size={16} />;
   return <Megaphone size={16} />;
 }
 
@@ -220,6 +220,8 @@ export function link(n: Notification): string {
   // A new project to accept: on its program's page for the managers, on Follow-up for the PMO.
   if (n.kind === 'project.request') return (n.data as any)?.step && (n.data as any).step !== 'pmo' && (n.data as any)?.dimensionId ? `#/portfolio/d/${(n.data as any).dimensionId}` : '#/follow-up';
   if (n.kind === 'project.request_decided' && !n.projectId) return (n.data as any)?.dimensionId ? `#/portfolio/d/${(n.data as any).dimensionId}` : '#/portfolio';
+  // Approved in my place: the change on its project, the new project on its program, the closure on its project.
+  if (n.kind === 'approval.on_behalf') return (n.data as any)?.what === 'change' && n.projectId ? `#/projects/${n.projectId}/changes` : n.projectId ? `#/projects/${n.projectId}/plan` : (n.data as any)?.dimensionId ? `#/portfolio/d/${(n.data as any).dimensionId}` : '#/portfolio';
   if (n.kind === 'owner.requested') return '#/assignments';
   if (n.kind === 'reminder.weekly') return '#/updates';
   if ((n.kind.startsWith('change.') || (n.kind.startsWith('request.') && (n.data as any)?.what === 'change')) && n.projectId) return `#/projects/${n.projectId}/changes`;
@@ -309,7 +311,9 @@ export function text(n: Notification, t: T, lang: 'en' | 'ar'): string {
     case 'department.head':
       return t('n_deptHead', { by: d.by, name });
     case 'ladder.role':
-      return t(raw.role === 'ceo' ? 'n_ladderCeo' : 'n_ladderIbe', { by: d.by });
+      return t(raw.role === 'ceo' ? 'n_ladderCeo' : raw.role === 'ceo_delegate' ? 'n_ladderDelegate' : 'n_ladderIbe', { by: d.by });
+    case 'approval.on_behalf':
+      return raw.what === 'change' ? t('n_onBehalfChange', { by: d.by, code: raw.code ?? '', name }) : t(raw.what === 'closure' ? 'n_onBehalfClosure' : 'n_onBehalfProject', { by: d.by, name });
     case 'project.sponsor':
       return t('n_sponsor', { by: d.by, project: d.project });
     case 'project.stakeholder':

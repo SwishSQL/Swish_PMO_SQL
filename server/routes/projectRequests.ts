@@ -8,6 +8,7 @@ import { idParam, optInt } from '../validate';
 import { assertCanOwn, assertComplete, createProject, pmoIds, readNewProject } from './projects';
 import { formOf, requestOf } from './projectDrafts';
 import { MANAGERS_JOIN, MANAGERS_SQL, chainOf, tellApprovers, waitsFor } from '../projectApproval';
+import { ONLY_ACCEPT, actsFor } from '../delegate';
 import { approverAt, stepsOf, waitsAt } from '../../shared/approvals';
 import type { Approval, ApprovalChain, ApprovalStep } from '../../shared/approvals';
 import type { ProjectRequest } from '../../shared/types';
@@ -58,6 +59,13 @@ const chainOfRow = (r: any, b: any): ApprovalChain => chainOf(r.requested_by, ma
 /** Whether this step is this person's to decide. */
 const isMine = (c: ApprovalChain, step: ApprovalStep, me: number, pmo: boolean) => (step === 'pmo' ? pmo : approverAt(c, step) === me);
 
+/**
+ * Whether this step is this person's in the CEO's place: it waits for the CEO as a manager, they are the one named to
+ * approve for the CEO (ceoId), and the request is not their own.
+ */
+const isBehalf = (c: ApprovalChain, step: ApprovalStep, me: number, ceoId: number | null) =>
+  step !== 'pmo' && ceoId !== null && approverAt(c, step) === ceoId && ceoId !== me && c.requestedBy !== me;
+
 const formFields = (b: any) => ({
   departmentId: Number(b.departmentId) || null,
   managerId: Number(b.managerId) || null,
@@ -67,7 +75,7 @@ const formFields = (b: any) => ({
   description: b.description ?? null,
 });
 
-function mapRequest(r: any, me: number, pmo: boolean, pmos: Set<number>): ProjectRequest {
+function mapRequest(r: any, me: number, pmo: boolean, pmos: Set<number>, ceoId: number | null): ProjectRequest {
   const b = parse(r.body);
   const chain = chainOfRow(r, b);
   const step = r.status === 'pending' ? waitsAt(chain) : null;
@@ -83,7 +91,8 @@ function mapRequest(r: any, me: number, pmo: boolean, pmos: Set<number>): Projec
     planProject: r.plan_project ?? null,
     waitsAt: step,
     waitsFor: step ? waitsFor(managersOf(r), step) : null,
-    mine: step ? isMine(chain, step, me, pmo) : false,
+    mine: step ? isMine(chain, step, me, pmo) || isBehalf(chain, step, me, ceoId) : false,
+    ...(step && !isMine(chain, step, me, pmo) && isBehalf(chain, step, me, ceoId) ? { onBehalf: true } : {}),
     steps: stepsOf(chain, { program: m.managerName, portfolio: m.portfolioManagerName }, r.status === 'pending', pmos.has(r.requested_by)),
     ...formFields(b),
     status: r.status,
@@ -129,20 +138,22 @@ function mapDirect(f: any, pmo: boolean): ProjectRequest | null {
 
 /**
  * The PMO: every request waiting (whoever it waits for), and those decided in the last 30 days. Anyone else: their
- * own requests and those in the programs and portfolios they manage. ?programId= narrows to one program; without
- * it the PMO also gets the projects outside the plan that wait for it.
+ * own requests and those in the programs and portfolios they manage (and, for the one who approves in the CEO's
+ * place, those the CEO manages). ?programId= narrows to one program; without it the PMO also gets the projects
+ * outside the plan that wait for it.
  */
 async function listRequests(me: number, pmo: boolean, programId: number | null): Promise<ProjectRequest[]> {
+  const ceoId = (await actsFor(db, me))?.id ?? null;
   const { rows } = await db.query(
     `${SELECT}
       WHERE (r.status = 'pending' OR r.created_at > DATEADD(day, -30, SYSDATETIMEOFFSET()))
         AND ($1 IS NULL OR r.dimension_id = $1)
-        AND ($2 = 1 OR r.requested_by = $3 OR d.manager_user_id = $3 OR c.manager_user_id = $3)
+        AND ($2 = 1 OR r.requested_by = $3 OR d.manager_user_id IN ($3, $4) OR c.manager_user_id IN ($3, $4))
       ORDER BY CASE WHEN r.status = 'pending' THEN 0 ELSE 1 END, r.created_at DESC`,
-    [programId, pmo ? 1 : 0, me],
+    [programId, pmo ? 1 : 0, me, ceoId ?? -1],
   );
   const pmos = new Set(rows.length ? await pmoIds() : []);
-  const out = rows.map((r) => mapRequest(r, me, pmo, pmos));
+  const out = rows.map((r) => mapRequest(r, me, pmo, pmos, ceoId));
   if (pmo && !programId) {
     const { rows: direct } = await db.query(`${DIRECT} WHERE JSON_VALUE(f.body, '$.request.status') IN ('pending', 'rejected') ORDER BY f.updated_at DESC`);
     const recent = Date.now() - 30 * 86_400_000;
@@ -169,13 +180,15 @@ projectRequestsRouter.get(
 
 /**
  * The whole form of a request under the plan, as it was asked: read before accepting or rejecting it. For the same
- * people as the list: the PMO, the one who asked, and the managers of its program and its portfolio.
+ * people as the list: the PMO, the one who asked, and the managers of its program and its portfolio (the one who
+ * approves in the CEO's place reads what the CEO would).
  */
 projectRequestsRouter.get(
   '/project-requests/:id/form',
   route(async (req, res) => {
     const id = idParam(req.params.id);
-    const { rows } = await db.query(`${SELECT} WHERE r.id = $1 AND ($2 = 1 OR r.requested_by = $3 OR d.manager_user_id = $3 OR c.manager_user_id = $3)`, [id, can(req, 'projects.edit_all') ? 1 : 0, req.user!.id]);
+    const ceoId = (await actsFor(db, req.user!.id))?.id ?? -1;
+    const { rows } = await db.query(`${SELECT} WHERE r.id = $1 AND ($2 = 1 OR r.requested_by = $3 OR d.manager_user_id IN ($3, $4) OR c.manager_user_id IN ($3, $4))`, [id, can(req, 'projects.edit_all') ? 1 : 0, req.user!.id, ceoId]);
     if (!rows[0]) throw new HttpError(404, 'Request not found.');
     res.json(formOf(parse(rows[0].body)));
   }),
@@ -264,11 +277,15 @@ projectRequestsRouter.post(
     const me = req.user!;
     const chain = chainOfRow(r, parse(r.body));
     const step = waitsAt(chain);
-    if (!isMine(chain, step, me.id, can(req, 'projects.edit_all'))) {
+    // In the CEO's place: the step waits for the CEO, and this person is the one named to approve for them.
+    const ceo = isMine(chain, step, me.id, can(req, 'projects.edit_all')) ? null : await actsFor(db, me.id);
+    const behalf = ceo !== null && isBehalf(chain, step, me.id, ceo.id);
+    if (!behalf && !isMine(chain, step, me.id, can(req, 'projects.edit_all'))) {
       const who = waitsFor(managersOf(r), step);
       throw new HttpError(403, step === 'pmo' ? 'It waits for the PMO: only the PMO gives the last approval of a new project.' : `It waits for ${who ?? 'someone else'}: only they accept or reject it now.`);
     }
     if (!approve) {
+      if (behalf) throw new HttpError(403, ONLY_ACCEPT);
       if (note.length < 3) throw new HttpError(400, 'Give the reason for rejecting it.');
       const { rowCount: done } = await db.query(
         "UPDATE project_requests SET status = 'rejected', decided_by = $2, decided_at = SYSDATETIMEOFFSET(), note = $3 WHERE id = $1 AND status = 'pending'",
@@ -289,19 +306,23 @@ projectRequestsRouter.post(
         const b = parse(now[0].body);
         const fresh = chainOfRow(r, b);
         if (waitsAt(fresh) !== step) throw new HttpError(409, 'This step has already been accepted.');
-        const approvals: Approval[] = [...(fresh.approvals ?? []), { step, userId: me.id, name: me.name, at: new Date().toISOString() }];
+        if (behalf && !isBehalf(fresh, step, me.id, ceo!.id)) throw new HttpError(409, 'This step no longer waits for the CEO.');
+        const approvals: Approval[] = [...(fresh.approvals ?? []), { step, userId: me.id, name: me.name, at: new Date().toISOString(), ...(behalf ? { forUserId: ceo!.id, forName: ceo!.name } : {}) }];
         const body = JSON.stringify({ ...b, approvals });
         await q.query('UPDATE project_requests SET body = $2 WHERE id = $1', [id, body]);
         r.body = body;
         return waitsAt({ ...fresh, approvals });
       });
-      await logActivity(db, null, me.id, 'project.request_accepted', { requestId: id, name: r.name, step });
+      await logActivity(db, null, me.id, 'project.request_accepted', { requestId: id, name: r.name, step, ...(behalf ? { onBehalfOf: ceo!.id, onBehalfOfName: ceo!.name } : {}) });
+      // The CEO hears what was accepted in their place.
+      if (behalf) await notify(db, [ceo!.id], { kind: 'approval.on_behalf', data: { what: 'project', name: r.name, by: me.name, dimensionId: r.dimension_id } }, me.id);
+      const by = behalf ? `${me.name} (on behalf of the CEO)` : me.name;
       const byPmo = (await permissionsOf(db, r.requested_by)).includes('projects.edit_all');
       if (!(next === 'pmo' && byPmo)) {
         const after = chainOfRow(r, parse(r.body));
         await tellApprovers(after, next, { id, source: 'plan', name: r.name, program: r.program, dimensionId: r.dimension_id, by: r.requested_by_name, byId: r.requested_by });
         // The one who asked follows it: who accepted, and whom it waits for now.
-        await notify(db, [r.requested_by], { kind: 'project.request_decided', data: { decision: 'step', name: r.name, by: me.name, next, nextName: waitsFor(managersOf(r), next), dimensionId: r.dimension_id } }, me.id);
+        await notify(db, [r.requested_by], { kind: 'project.request_decided', data: { decision: 'step', name: r.name, by, next, nextName: waitsFor(managersOf(r), next), dimensionId: r.dimension_id } }, me.id);
         return void res.json({ ok: true, waitsAt: next, waitsFor: waitsFor(managersOf(r), next) });
       }
     }

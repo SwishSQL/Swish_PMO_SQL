@@ -23,15 +23,20 @@ export function ClosureSignoff({ detail, canGovern, onChanged }: { detail: Proje
   const closed = p.health === 'done';
   const [editing, setEditing] = useState<number[] | null>(null);
   const [deciding, setDeciding] = useState<'approve' | 'reject' | null>(null);
+  /** Signing in the CEO's place (I am the one named to approve for them), not for myself. */
+  const [forCeo, setForCeo] = useState(false);
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const mine = p.signoff.includes(meta.me.id);
-  if (!pmo && !canGovern && !mine) return null;
+  const ceo = meta.actsFor && p.signoff.includes(meta.actsFor.id) ? meta.actsFor : null;
+  if (!pmo && !canGovern && !mine && !ceo) return null;
   if (closed && !p.signoff.length) return null;
   const userOf = (id: number) => meta.users.find((u) => u.id === id);
   // What each has said on the request that waits (or on the one that closed the project).
   const saidBy = new Map((pending || closed ? (c?.signoffs ?? []) : []).map((s) => [s.userId, s]));
   const myTurn = mine && pending && saidBy.get(meta.me.id)?.decision !== 'approve';
+  // The CEO is named and has not signed: I sign in their place (never the closure I asked for myself).
+  const ceoTurn = !!ceo && pending && saidBy.get(ceo.id)?.decision !== 'approve' && c?.requestedBy !== meta.me.id;
   const done = p.signoff.filter((id) => saidBy.get(id)?.decision === 'approve').length;
   // Only the key stakeholders can be named.
   const key = meta.users.filter((u) => u.active && p.keyStakeholders.includes(u.id)).sort((a, b) => a.name.localeCompare(b.name));
@@ -55,8 +60,9 @@ export function ClosureSignoff({ detail, canGovern, onChanged }: { detail: Proje
     if (!deciding || !c) return;
     setBusy(true);
     try {
-      await api.post(`/api/closure-requests/${c.id}/signoff`, { decision: deciding, note });
+      await api.post(`/api/closure-requests/${c.id}/signoff`, { decision: deciding, note, ...(forCeo ? { forCeo: true } : {}) });
       setDeciding(null);
+      setForCeo(false);
       setNote('');
       onChanged();
       toast(t('saved'));
@@ -68,7 +74,7 @@ export function ClosureSignoff({ detail, canGovern, onChanged }: { detail: Proje
   };
 
   return (
-    <section className="signoff" data-empty={!p.signoff.length || undefined} data-turn={myTurn || undefined} aria-label={t('so_title')}>
+    <section className="signoff" data-empty={!p.signoff.length || undefined} data-turn={myTurn || ceoTurn || undefined} aria-label={t('so_title')}>
       <div className="signoff-head">
         <span className="signoff-icon" aria-hidden>
           <Signature size={18} weight="duotone" />
@@ -76,16 +82,42 @@ export function ClosureSignoff({ detail, canGovern, onChanged }: { detail: Proje
         <div>
           <strong>{t('so_title')}</strong>
           <span className="muted">
-            {myTurn ? t('so_yours') : !p.signoff.length ? (pmo ? t('so_nonePmo') : t('so_none')) : pending ? t('so_progress', { done, total: p.signoff.length }) : t('so_hint')}
+            {myTurn ? t('so_yours') : ceoTurn ? t('ob_signYours', { name: ceo!.name }) : !p.signoff.length ? (pmo ? t('so_nonePmo') : t('so_none')) : pending ? t('so_progress', { done, total: p.signoff.length }) : t('so_hint')}
           </span>
         </div>
         {myTurn && (
           <span className="signoff-actions">
-            <button className="btn btn-sm btn-primary" onClick={() => setDeciding('approve')}>
+            <button
+              className="btn btn-sm btn-primary"
+              onClick={() => {
+                setForCeo(false);
+                setDeciding('approve');
+              }}
+            >
               {t('so_sign')}
             </button>
-            <button className="btn btn-sm" onClick={() => setDeciding('reject')}>
+            <button
+              className="btn btn-sm"
+              onClick={() => {
+                setForCeo(false);
+                setDeciding('reject');
+              }}
+            >
               {t('so_reject')}
+            </button>
+          </span>
+        )}
+        {ceoTurn && (
+          <span className="signoff-actions">
+            <button
+              className={`btn btn-sm${myTurn ? '' : ' btn-primary'}`}
+              title={t('ob_hint', { name: ceo!.name })}
+              onClick={() => {
+                setForCeo(true);
+                setDeciding('approve');
+              }}
+            >
+              {t('ob_sign')}
             </button>
           </span>
         )}
@@ -109,6 +141,7 @@ export function ClosureSignoff({ detail, canGovern, onChanged }: { detail: Proje
                 {state === 'signed' && (
                   <span className="signoff-state">
                     <CheckCircle size={14} weight="fill" aria-hidden /> {t('so_signed')}
+                    {s?.by ? ` · ${t('ob_by', { by: s.by })}` : ''}
                   </span>
                 )}
                 {state === 'waiting' && (
@@ -179,7 +212,7 @@ export function ClosureSignoff({ detail, canGovern, onChanged }: { detail: Proje
       )}
       {deciding && (
         <Dialog
-          title={`${deciding === 'approve' ? t('so_signTitle') : t('so_rejectTitle')}: ${p.code}`}
+          title={`${deciding === 'approve' ? (forCeo ? t('ob_sign') : t('so_signTitle')) : t('so_rejectTitle')}: ${p.code}`}
           onClose={() => setDeciding(null)}
           width={520}
           footer={
@@ -188,11 +221,16 @@ export function ClosureSignoff({ detail, canGovern, onChanged }: { detail: Proje
                 {t('cancel')}
               </button>
               <button className="btn btn-primary" disabled={busy || (deciding === 'reject' && note.trim().length < 5)} onClick={decide}>
-                {deciding === 'approve' ? t('so_sign') : t('so_reject')}
+                {deciding === 'approve' ? (forCeo ? t('ob_sign') : t('so_sign')) : t('so_reject')}
               </button>
             </>
           }
         >
+          {forCeo && ceo && (
+            <p className="muted" style={{ margin: '0 0 12px', fontSize: 13 }}>
+              {t('ob_hint', { name: ceo.name })}
+            </p>
+          )}
           <Field label={deciding === 'approve' ? t('so_note') : t('so_reason')}>
             <textarea className="textarea" rows={4} dir="auto" maxLength={1000} value={note} onChange={(e) => setNote(e.target.value)} />
           </Field>

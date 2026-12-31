@@ -471,6 +471,7 @@ function summary(a: AuditRow, lang: 'en' | 'ar'): string {
   if (a.action === 'escalation.raised') bits.push(`${lang === 'ar' ? 'المستوى' : 'level'} ${d.level} → ${d.to}`);
   if (a.action === 'user.created') bits.push(`${[d.companyRoleId, ...(Array.isArray(d.roleIds) ? d.roleIds : [])].filter(Boolean).join(', ') || (d.roleId ?? '')}${d.systemAdmin ? ' (system admin)' : ''}`);
   if (a.action === 'user.updated' && Array.isArray(d.roleIds)) bits.push([d.companyRoleId, ...d.roleIds].filter(Boolean).join(', '));
+  if (d.onBehalfOfName) bits.push(`${lang === 'ar' ? 'بالنيابة عن' : 'on behalf of'} ${d.onBehalfOfName}`);
   if (a.action === 'user.activated' && d.linkFrom) bits.push(`${lang === 'ar' ? 'برابط من' : 'link from'} ${d.linkFrom}`);
   return bits.filter(Boolean).join(' · ');
 }

@@ -232,8 +232,10 @@ export interface ProjectRequest {
   waitsAt: 'program' | 'portfolio' | 'pmo' | null;
   waitsFor: string | null;
   mine: boolean;
+  /** It is the reader's only in the CEO's place (named to approve for the CEO): they accept it, they do not reject it. */
+  onBehalf?: boolean;
   /** Its way: the steps accepted (by whom), the one it waits at (for whom) and those still ahead. */
-  steps: { step: 'program' | 'portfolio' | 'pmo'; state: 'done' | 'now' | 'next'; name: string | null }[];
+  steps: { step: 'program' | 'portfolio' | 'pmo'; state: 'done' | 'now' | 'next'; name: string | null; onBehalfOf?: string }[];
   departmentId: number | null;
   managerId: number | null;
   sponsor: string | null;
@@ -347,6 +349,8 @@ export interface ClosureSignoff {
   decision: 'approve' | 'reject' | null;
   at: string | null;
   note: string | null;
+  /** Signed in this person's place (the CEO's) by the one named to approve for them. */
+  by?: string | null;
 }
 
 export interface Department {
@@ -723,6 +727,8 @@ export interface Meta {
   canManageUsers: boolean;
   /** Manages a portfolio or a program of the transformation plan (watches its projects). */
   managesPlan: boolean;
+  /** The CEO, when I am the one named to approve in their place (what waits for the CEO is mine to approve too). */
+  actsFor?: { id: number; name: string } | null;
   roles: RoleDef[];
   users: User[];
   departments: Department[];

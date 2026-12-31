@@ -32,6 +32,16 @@ test('one person managing the program and its portfolio accepts once', () => {
   assert.equal(waitsAt({ ...both, approvals: [by('program', 10)] }), 'pmo');
 });
 
+test('a step accepted in a manager\'s place is theirs: said so, and a later step they hold is passed over', () => {
+  // The CEO (10) manages the program and its portfolio; the one named to approve for them (77) accepts the first step.
+  const stood: Approval = { ...by('program', 77), forUserId: 10, forName: 'Cara Ceo' };
+  assert.equal(waitsAt(chain({ portfolioManagerId: 10, approvals: [stood] })), 'pmo', 'not asked again at the portfolio');
+  assert.equal(waitsAt(chain({ approvals: [stood] })), 'portfolio', 'another portfolio manager still accepts');
+  assert.deepEqual(stepsOf(chain({ approvals: [stood] }), names, true)[0], { step: 'program', state: 'done', name: 'User 77', onBehalfOf: 'Cara Ceo' });
+  // The one who stood in holds the next step themselves: they have accepted already.
+  assert.equal(waitsAt(chain({ portfolioManagerId: 77, approvals: [stood] })), 'pmo');
+});
+
 test('a manager changed on the way: the step already accepted stays accepted, the open one is the new manager\'s', () => {
   assert.equal(waitsAt(chain({ programManagerId: 11, approvals: [by('program', 10)] })), 'portfolio');
   assert.equal(approverAt(chain({ portfolioManagerId: 21, approvals: [by('program', 10)] }), 'portfolio'), 21);

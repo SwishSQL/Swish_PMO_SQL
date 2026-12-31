@@ -59,7 +59,7 @@ export function LadderRoles() {
   const toast = useToast();
   const { data, reload } = useLoad(() => api.get<Record<string, number | null>>('/api/ladder-roles'), []);
   if (!can('projects.edit_all') || !data) return null;
-  const save = async (key: 'ibe' | 'ceo', v: string) => {
+  const save = async (key: 'ibe' | 'ceo' | 'ceo_delegate', v: string) => {
     try {
       await api.put('/api/ladder-roles', { [key]: v ? Number(v) : null });
       reload();
@@ -88,6 +88,21 @@ export function LadderRoles() {
             </label>
           ))}
         </div>
+        {/* The one person who approves what waits for the CEO by name, in the CEO's place. */}
+        <label className="field">
+          <span>{t('lr_delegate')}</span>
+          <SearchSelect people className="select" disabled={!data.ceo} value={data.ceo_delegate ?? ''} onChange={(e) => save('ceo_delegate', e.target.value)}>
+            <option value="">{t('pp_notSet')}</option>
+            {people
+              .filter((u) => u.id !== data.ceo)
+              .map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.name}
+                </option>
+              ))}
+          </SearchSelect>
+          <em className="hint">{data.ceo ? t('lr_delegateHint') : t('lr_delegateNoCeo')}</em>
+        </label>
       </div>
     </section>
   );
