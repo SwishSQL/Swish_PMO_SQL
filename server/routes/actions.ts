@@ -7,6 +7,12 @@ import { loadCalendar } from '../calendar';
 import { addDays, todayIso } from '../../shared/dates';
 import type { MyAction } from '../../shared/types';
 import { requestsWaitingFor } from './projectRequests';
+import { actsFor } from '../delegate';
+
+/** SQL: the person $1 has not signed the closure request c off, themselves or through the one who signs in their place. */
+const NOT_SIGNED = `NOT EXISTS (SELECT 1 FROM activity a WHERE a.project_id = c.project_id AND a.action = 'closure.signoff'
+              AND JSON_VALUE(a.detail, '$.requestId') = CAST(c.id AS NVARCHAR(20))
+              AND ((a.user_id = $1 AND JSON_VALUE(a.detail, '$.onBehalfOf') IS NULL) OR JSON_VALUE(a.detail, '$.onBehalfOf') = CAST($1 AS NVARCHAR(20))))`;
 
 // What waits for this person to act on, for the "Needs your action" pop-up: escalations that reached them, date
 // changes and change requests waiting for their decision, closures waiting for the PMO, and plans whose new
@@ -58,14 +64,16 @@ actionsRouter.get(
       out.push({ key: `move:${m.id}`, kind: 'date_change', projectId: m.project_id, projectCode: m.code, projectName: m.project, taskId: m.task_id, title: m.name, date: String(m.to_date).slice(0, 10), detail: m.reason || undefined, by: m.by_name ?? undefined });
     }
 
+    // What waits for the CEO by name is also theirs who is named to approve in the CEO's place (server/delegate.ts).
+    const ceoId = (await actsFor(db, me))?.id ?? -1;
     // Change requests at this person's step: the department head first, then the PMO.
     const { rows: crs } = await db.query(
       `SELECT c.id, c.seq, c.description, c.reason, c.project_id, p.code, p.name AS project, ru.name AS by_name
          FROM change_requests c JOIN projects p ON p.id = c.project_id LEFT JOIN departments d ON d.id = p.department_id
          LEFT JOIN users ru ON ru.id = c.requested_by
         WHERE c.status IN ('pending', 'on_hold') AND (c.requested_by IS NULL OR c.requested_by <> $1) AND p.archived = 0
-          AND ((c.stage = 'head' AND d.head_user_id = $1) OR (c.stage = 'pmo' AND $2 = 1))`,
-      [me, can(req, 'changes.approve')],
+          AND ((c.stage = 'head' AND d.head_user_id IN ($1, $3)) OR (c.stage = 'pmo' AND $2 = 1))`,
+      [me, can(req, 'changes.approve'), ceoId],
     );
     for (const c of crs) out.push({ key: `cr:${c.id}`, kind: 'change_request', projectId: c.project_id, projectCode: c.code, projectName: c.project, title: c.description, detail: c.reason || undefined, by: c.by_name ?? undefined });
 
@@ -82,12 +90,19 @@ actionsRouter.get(
     {
       const { rows: sg } = await db.query(
         `SELECT c.id, c.project_id, p.code, p.name FROM closure_requests c JOIN projects p ON p.id = c.project_id
-          WHERE c.status = 'pending' AND ${signerSql('p', '$1')}
-            AND NOT EXISTS (SELECT 1 FROM activity a WHERE a.project_id = c.project_id AND a.user_id = $1 AND a.action = 'closure.signoff'
-                             AND JSON_VALUE(a.detail, '$.requestId') = CAST(c.id AS NVARCHAR(20)))`,
+          WHERE c.status = 'pending' AND ${signerSql('p', '$1')} AND ${NOT_SIGNED}`,
         [me],
       );
       for (const c of sg) if (!out.some((o) => o.key === `close:${c.id}`)) out.push({ key: `sign:${c.id}`, kind: 'closure', projectId: c.project_id, projectCode: c.code, title: c.name });
+      // And those that wait for the CEO's, for the one who signs in the CEO's place (never their own request).
+      if (ceoId > 0) {
+        const { rows: forCeo } = await db.query(
+          `SELECT c.id, c.project_id, p.code, p.name FROM closure_requests c JOIN projects p ON p.id = c.project_id
+            WHERE c.status = 'pending' AND (c.requested_by IS NULL OR c.requested_by <> $2) AND ${signerSql('p', '$1')} AND ${NOT_SIGNED}`,
+          [ceoId, me],
+        );
+        for (const c of forCeo) if (!out.some((o) => o.key === `close:${c.id}` || o.key === `sign:${c.id}`)) out.push({ key: `signfor:${c.id}`, kind: 'closure', projectId: c.project_id, projectCode: c.code, title: c.name });
+      }
     }
 
     // My own milestones (owner or co-owner) due within 3 working days, or already late: a reminder before the date.

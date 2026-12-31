@@ -6,6 +6,7 @@ import { notify } from '../notify';
 import { idParam, oneOf, optDate, optStr, str } from '../validate';
 import { loadSla, waitedSince } from '../requests';
 import { CHANGE_SELECT, applyChange, changeApprovers, cleanChanges, headOf, loadChange, mapChange, nextSeq } from '../changes';
+import { ONLY_ACCEPT, actsFor, onBehalfNote, standInOf } from '../delegate';
 import { todayIso } from '../../shared/dates';
 import type { ChangeArea } from '../../shared/types';
 
@@ -80,7 +81,7 @@ changesRouter.post(
     });
     const cr = (await loadChange(db, created))!;
     const { rows: pr } = await db.query('SELECT name FROM projects WHERE id = $1', [projectId]);
-    const to = skipped ? await changeApprovers(db) : [head];
+    const to = skipped ? await changeApprovers(db) : [head, await standInOf(db, head)];
     await notify(db, to, { kind: 'change.pending', projectId, data: { code: cr.code, name: description, project: pr[0]?.name, by: req.user!.name, reason, stage: cr.stage } }, req.user!.id);
     res.status(201).json(cr);
   }),
@@ -103,16 +104,23 @@ changesRouter.post(
     if (decision === 'resume' ? cr.status !== 'on_hold' : cr.status === 'on_hold' && decision === 'hold') throw new HttpError(409, decision === 'resume' ? 'This request is not on hold.' : 'This request is already on hold.');
     if (cr.requestedBy === req.user!.id) throw new HttpError(403, 'You cannot decide on your own request.');
     let forHead: string | null = null;
+    // The head's step, when the head is the CEO and this person is the one named to approve in the CEO's place.
+    let ceo: { id: number; name: string } | null = null;
     if (cr.stage === 'head') {
       // A department left without an active head (the head left, or none is set) would hold the request forever:
       // then a PMO approver decides in their place.
       const head = await headOf(db, cr.projectId);
       // And once the head has let it wait to the last step (working days, see Follow-up), the PMO may decide for them.
       const overdue = can(req, 'changes.approve') && head !== null && (await waitedSince(cr.requestedAt)) >= (await loadSla()).final;
-      if (head !== req.user!.id && !(head === null && can(req, 'changes.approve')) && !overdue) {
+      const stood = head !== null && head !== req.user!.id ? await actsFor(db, req.user!.id) : null;
+      if (stood && stood.id === head) ceo = stood;
+      if (head !== req.user!.id && !(head === null && can(req, 'changes.approve')) && !overdue && !ceo) {
         throw new HttpError(403, 'The head of the project\'s department decides at this step.');
       }
-      if (head !== req.user!.id) forHead = head === null ? 'The department has no active head: the PMO decided this step.' : 'No answer from the department head in time: the PMO decided this step in their place.';
+      // In the CEO's place it is approved, nothing else (unless the PMO may decide the step anyway, as it is overdue).
+      if (ceo && !overdue && decision !== 'approve') throw new HttpError(403, ONLY_ACCEPT);
+      if (ceo && decision === 'approve') forHead = onBehalfNote(req.user!.name, ceo.name);
+      else if (head !== req.user!.id) forHead = head === null ? 'The department has no active head: the PMO decided this step.' : 'No answer from the department head in time: the PMO decided this step in their place.';
     } else if (!can(req, 'changes.approve')) {
       throw new HttpError(403, 'Only the PMO gives the final approval of a change.');
     }
@@ -142,10 +150,13 @@ changesRouter.post(
       await logActivity(q, cr.projectId, req.user!.id, `change.${decision === 'approve' ? (cr.stage === 'head' ? 'head_approved' : 'approved') : decision === 'reject' ? 'rejected' : decision === 'hold' ? 'on_hold' : 'resumed'}`, {
         code: cr.code,
         note,
+        ...(ceo && decision === 'approve' ? { onBehalfOf: ceo.id, onBehalfOfName: ceo.name } : {}),
       });
     });
     const { rows: pr } = await db.query('SELECT name, manager_id FROM projects WHERE id = $1', [cr.projectId]);
     if (decision === 'approve' && cr.stage === 'head') {
+      // The CEO hears what was approved in their place.
+      if (ceo) await notify(db, [ceo.id], { kind: 'approval.on_behalf', projectId: cr.projectId, data: { what: 'change', code: cr.code, name: cr.description, project: pr[0]?.name, by: req.user!.name } }, req.user!.id);
       await notify(db, await changeApprovers(db), { kind: 'change.pending', projectId: cr.projectId, data: { code: cr.code, name: cr.description, project: pr[0]?.name, by: cr.requestedByName, reason: cr.reason, stage: 'pmo' } }, req.user!.id);
     } else if (final) {
       await notify(db, [cr.requestedBy, pr[0]?.manager_id], { kind: 'change.decided', projectId: cr.projectId, data: { code: cr.code, name: cr.description, project: pr[0]?.name, decision, by: req.user!.name, note } }, req.user!.id);
@@ -217,6 +228,8 @@ changesRouter.get(
   route(async (req, res) => {
     const pmo = can(req, 'changes.approve');
     const watchAll = pmo || can(req, 'projects.edit_all');
+    // What waits for the CEO as the head of a department is also theirs who approves in the CEO's place.
+    const ceoId = (await actsFor(db, req.user!.id))?.id ?? -1;
     const { rows } = await db.query(
       `${CHANGE_SELECT.replace(
         'FROM change_requests c',
@@ -225,9 +238,9 @@ changesRouter.get(
            LEFT JOIN users hu ON hu.id = d.head_user_id AND hu.active = 1`,
       )}
         WHERE c.status IN ('pending', 'on_hold') AND p.archived = 0
-          AND ($3 = 1 OR ((c.requested_by <> $1 OR c.requested_by IS NULL) AND ((c.stage = 'head' AND d.head_user_id = $1) OR (c.stage = 'pmo' AND $2 = 1))))
+          AND ($3 = 1 OR ((c.requested_by <> $1 OR c.requested_by IS NULL) AND ((c.stage = 'head' AND d.head_user_id IN ($1, $4)) OR (c.stage = 'pmo' AND $2 = 1))))
         ORDER BY c.requested_at`,
-      [req.user!.id, pmo, watchAll],
+      [req.user!.id, pmo, watchAll, ceoId],
     );
     const sla = await loadSla();
     const out = [];
@@ -237,7 +250,8 @@ changesRouter.get(
         // head_name is set only for an active head; without one a PMO approver decides the first step, and also
         // once the head has let it wait to the last step.
         const overdue = pmo && c.stage === 'head' && c.status === 'pending' && (await waitedSince(c.requestedAt)) >= sla.final;
-        const canDecide = !mine && (c.stage === 'head' ? (r.head_name != null ? r.head_user_id === req.user!.id || overdue : pmo) : pmo);
+        const behalf = c.stage === 'head' && r.head_name != null && r.head_user_id === ceoId;
+        const canDecide = !mine && (c.stage === 'head' ? (r.head_name != null ? r.head_user_id === req.user!.id || overdue || behalf : pmo) : pmo);
         out.push({
           ...c,
           projectCode: r.project_code,

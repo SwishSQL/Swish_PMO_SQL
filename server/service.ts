@@ -107,15 +107,17 @@ export async function listProjects(quarterId: number | null, visibleTo: number |
  */
 export async function signoffsOf(q: Queryable, projectId: number, requestId: number, _createdAt: string, signers: number[]): Promise<ClosureSignoff[]> {
   const { rows: said } = await q.query(
-    `SELECT a.user_id, a.detail, a.created_at FROM activity a
+    `SELECT a.user_id, a.detail, a.created_at, au.name AS actor FROM activity a LEFT JOIN users au ON au.id = a.user_id
       WHERE a.project_id = $1 AND a.action = 'closure.signoff' AND JSON_VALUE(a.detail, '$.requestId') = $2 ORDER BY a.created_at, a.id`,
     [projectId, String(requestId)],
   );
-  const last = new Map<number, { decision: 'approve' | 'reject'; at: string; note: string | null }>();
+  const last = new Map<number, { decision: 'approve' | 'reject'; at: string; note: string | null; by: string | null }>();
   for (const r of said) {
     if (!r.user_id) continue;
     const d = (typeof r.detail === 'string' ? JSON.parse(r.detail) : r.detail) ?? {};
-    last.set(r.user_id, { decision: d.decision === 'reject' ? 'reject' : 'approve', at: new Date(r.created_at).toISOString(), note: d.note ?? null });
+    // Signed in someone's place (the CEO's, by the one named to approve for them): it is that person's sign-off.
+    const forId = Number(d.onBehalfOf) || null;
+    last.set(forId ?? r.user_id, { decision: d.decision === 'reject' ? 'reject' : 'approve', at: new Date(r.created_at).toISOString(), note: d.note ?? null, by: forId ? (r.actor ?? null) : null });
   }
   const ids = [...new Set([...signers, ...last.keys()])];
   if (!ids.length) return [];
@@ -123,7 +125,7 @@ export async function signoffsOf(q: Queryable, projectId: number, requestId: num
   const nameOf = new Map(people.map((u) => [u.id as number, u.name as string]));
   return ids
     .filter((id) => nameOf.has(id))
-    .map((id) => ({ userId: id, name: nameOf.get(id)!, decision: last.get(id)?.decision ?? null, at: last.get(id)?.at ?? null, note: last.get(id)?.note ?? null }));
+    .map((id) => ({ userId: id, name: nameOf.get(id)!, decision: last.get(id)?.decision ?? null, at: last.get(id)?.at ?? null, note: last.get(id)?.note ?? null, ...(last.get(id)?.by ? { by: last.get(id)!.by } : {}) }));
 }
 
 /** Whoever signs a closure off is one of the project's key stakeholders: says who is not. */

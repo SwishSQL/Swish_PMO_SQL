@@ -318,11 +318,13 @@ export function ProjectRequestView({
             </button>
             {r.mine && (
               <>
-                <button className="btn" disabled={busy} onClick={() => setRejecting(true)}>
-                  <X size={15} aria-hidden /> {t('prReject')}
-                </button>
-                <button className="btn btn-primary" disabled={busy || !f} onClick={() => onDecide(true)}>
-                  <Check size={15} aria-hidden /> {t('prApprove')}
+                {!r.onBehalf && (
+                  <button className="btn" disabled={busy} onClick={() => setRejecting(true)}>
+                    <X size={15} aria-hidden /> {t('prReject')}
+                  </button>
+                )}
+                <button className="btn btn-primary" disabled={busy || !f} title={r.onBehalf ? t('ob_hint', { name: r.waitsFor ?? '' }) : undefined} onClick={() => onDecide(true)}>
+                  <Check size={15} aria-hidden /> {r.onBehalf ? t('ob_approve') : t('prApprove')}
                 </button>
               </>
             )}
@@ -350,6 +352,7 @@ export function ProjectRequestView({
                   <span>
                     {t(`prStep_${st.step}`)}
                     {st.name ? <span className="pr-step-name" dir="auto"> · {st.name}</span> : null}
+                    {st.onBehalfOf ? <span className="pr-step-name"> ({t('ob_for', { name: st.onBehalfOf })})</span> : null}
                   </span>
                   <span className="sr-only">: {t(`prState_${st.state}`)}</span>
                 </li>

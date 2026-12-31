@@ -423,8 +423,11 @@ function ChangeDialog({ change: c, detail, canKeep, onClose, onChanged, onDelete
   const w = waiting.data?.requests.find((r) => r.kind === 'change' && r.id === c.id) ?? null;
   // With no active head of the department, a PMO approver decides the first step in their place; also once the head
   // has let it wait to the last step.
-  const mayDecide =
+  const mayOwn =
     open && !mine && (c.stage === 'head' ? head === meta.me.id || ((head === null || w?.state === 'final') && can('changes.approve')) : can('changes.approve'));
+  // The head's step, when the head is the CEO and I am the one named to approve in their place: I approve, nothing else.
+  const behalf = open && !mine && !mayOwn && c.stage === 'head' && head !== null && meta.actsFor?.id === head;
+  const mayDecide = mayOwn || behalf;
   // A request that was never approved (a test, a duplicate) can go; an approved one applied changes and stays.
   const mayDelete = can('changes.approve') && c.status !== 'approved';
   const [note, setNote] = useState('');
@@ -501,7 +504,7 @@ function ChangeDialog({ change: c, detail, canKeep, onClose, onChanged, onDelete
               )}
             </span>
           )}
-          {mayDecide && (
+          {mayOwn && (
             <>
               {c.status === 'on_hold' ? (
                 <button className="btn" disabled={busy} onClick={() => decide('resume')}>
@@ -515,10 +518,12 @@ function ChangeDialog({ change: c, detail, canKeep, onClose, onChanged, onDelete
               <button className="btn" disabled={busy || note.trim().length < 3} title={t('cr_rejectNeedsReason')} onClick={() => decide('reject')}>
                 <X size={15} aria-hidden /> {t('cr_reject')}
               </button>
-              <button className="btn btn-primary" disabled={busy} onClick={() => decide('approve')}>
-                <Check size={15} weight="bold" aria-hidden /> {c.stage === 'head' ? t('cr_approveHead') : t('cr_approveFinal')}
-              </button>
             </>
+          )}
+          {mayDecide && (
+            <button className="btn btn-primary" disabled={busy} title={behalf ? t('ob_hint', { name: meta.actsFor?.name ?? '' }) : undefined} onClick={() => decide('approve')}>
+              <Check size={15} weight="bold" aria-hidden /> {behalf ? t('ob_approve') : c.stage === 'head' ? t('cr_approveHead') : t('cr_approveFinal')}
+            </button>
           )}
           {!mayDecide && !(mine && open) && (
             <button className="btn" onClick={onClose}>
@@ -633,7 +638,7 @@ function ChangeDialog({ change: c, detail, canKeep, onClose, onChanged, onDelete
       )}
 
       {mayDecide && (
-        <Field label={t('cr_decisionNote')} hint={t('cr_decisionNoteHint')}>
+        <Field label={t('cr_decisionNote')} hint={behalf ? t('ob_hint', { name: meta.actsFor?.name ?? '' }) : t('cr_decisionNoteHint')}>
           <MentionTextarea className="textarea" dir="auto" value={note} onChange={(e) => setNote(e.target.value)} />
         </Field>
       )}

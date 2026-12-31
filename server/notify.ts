@@ -49,6 +49,7 @@ export type NotificationKind =
   | 'request.escalated'
   | 'department.head'
   | 'ladder.role'
+  | 'approval.on_behalf'
   | 'project.sponsor'
   | 'project.stakeholder'
   | 'ai.reminder'

@@ -9,6 +9,7 @@ import { TEMPLATES, cleanDelivery } from '../delivery';
 import path from 'node:path';
 import fs from 'node:fs';
 import { releaseDependents } from '../projectDeps';
+import { ONLY_ACCEPT, actsFor } from '../delegate';
 
 // Closing a project. Nobody marks one finished alone: its owner (or its department head) asks, the people the PMO
 // named for it sign the closure off, and a PMO admin (whoever holds "Approve project closure") decides. Approval is
@@ -214,6 +215,21 @@ closureRouter.post(
     const c = rows[0];
     const me = req.user!.id;
     const signers = c ? (await readExtras(db, c.project_id)).signoff : [];
+    // In the CEO's place ({ forCeo: true }): the CEO is named to sign, and this person is the one who approves for them.
+    if (req.body?.forCeo === true) {
+      const ceo = await actsFor(db, me);
+      if (!c || !ceo || !signers.includes(ceo.id)) throw new HttpError(404, 'Request not found.');
+      if (c.status !== 'pending') throw new HttpError(409, 'This request was already decided.');
+      if (decision !== 'approve') throw new HttpError(403, ONLY_ACCEPT);
+      if (c.requested_by === me) throw new HttpError(403, 'You cannot sign your own request off in the CEO\'s place.');
+      const theirs = (await signoffsOf(db, c.project_id, id, c.created_at, signers)).find((x) => x.userId === ceo.id);
+      if (theirs?.decision === 'approve') throw new HttpError(409, 'This closure is already signed off for the CEO.');
+      await logActivity(db, c.project_id, me, 'closure.signoff', { requestId: id, decision, note, name: c.project_name, onBehalfOf: ceo.id, onBehalfOfName: ceo.name });
+      await notify(db, [ceo.id], { kind: 'approval.on_behalf', projectId: c.project_id, data: { what: 'closure', name: c.project_name, by: req.user!.name } }, me);
+      const left = await waitingSigners(c.project_id, id, c.created_at);
+      if (!left.length) await notify(db, await closers(db), { kind: 'closure.signed', projectId: c.project_id, data: { name: c.project_name, by: `${req.user!.name} (on behalf of the CEO)` } }, me);
+      return void res.json({ ok: true, waiting: left.length });
+    }
     if (!c || !signers.includes(me)) throw new HttpError(404, 'Request not found.');
     if (c.status !== 'pending') throw new HttpError(409, 'This request was already decided.');
     if (decision === 'reject' && (note ?? '').trim().length < 5) throw new HttpError(400, 'Give the reason for not signing off.');

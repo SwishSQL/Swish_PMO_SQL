@@ -123,6 +123,7 @@ export function ProjectRequests({ programId, pendingOnly, mineOnly, version = 0,
                         <span>
                           {t(`prStep_${st.step}`)}
                           {st.name ? <span className="pr-step-name" dir="auto"> · {st.name}</span> : null}
+                          {st.onBehalfOf ? <span className="pr-step-name"> ({t('ob_for', { name: st.onBehalfOf })})</span> : null}
                         </span>
                         <span className="sr-only">: {t(`prState_${st.state}`)}</span>
                       </li>
@@ -142,11 +143,14 @@ export function ProjectRequests({ programId, pendingOnly, mineOnly, version = 0,
                 )}
                 {r.mine && rejecting !== key && (
                   <>
-                    <button className="btn btn-sm" disabled={busy} onClick={() => setRejecting(key)}>
-                      <X size={14} aria-hidden /> {t('prReject')}
-                    </button>
-                    <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => approve(r)}>
-                      <Check size={14} aria-hidden /> {t('prApprove')}
+                    {/* In the CEO's place it is approved only: rejecting stays with the CEO. */}
+                    {!r.onBehalf && (
+                      <button className="btn btn-sm" disabled={busy} onClick={() => setRejecting(key)}>
+                        <X size={14} aria-hidden /> {t('prReject')}
+                      </button>
+                    )}
+                    <button className="btn btn-primary btn-sm" disabled={busy} title={r.onBehalf ? t('ob_hint', { name: who(r.waitsFor) }) : undefined} onClick={() => approve(r)}>
+                      <Check size={14} aria-hidden /> {r.onBehalf ? t('ob_approve') : t('prApprove')}
                     </button>
                   </>
                 )}

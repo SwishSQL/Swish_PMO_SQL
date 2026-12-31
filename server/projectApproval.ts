@@ -1,6 +1,7 @@
 import { db } from './db';
 import { notify } from './notify';
 import { hasPermSql } from './visibility';
+import { standInOf } from './delegate';
 import { approverAt } from '../shared/approvals';
 import type { Approval, ApprovalChain, ApprovalStep } from '../shared/approvals';
 
@@ -56,7 +57,7 @@ async function pmoAccounts(): Promise<number[]> {
   return rows.map((r) => r.id as number);
 }
 
-/** Tells whoever decides at this step that a new project waits for them. */
+/** Tells whoever decides at this step that a new project waits for them (and, when it is the CEO, the one who approves in their place). */
 export async function tellApprovers(
   c: ApprovalChain,
   step: ApprovalStep,
@@ -65,7 +66,7 @@ export async function tellApprovers(
   const one = approverAt(c, step);
   await notify(
     db,
-    one ? [one] : await pmoAccounts(),
+    one ? [one, await standInOf(db, one)] : await pmoAccounts(),
     { kind: 'project.request', data: { name: r.name, program: r.program, by: r.by, requestId: r.id, step, source: r.source, dimensionId: r.dimensionId } },
     r.byId,
   );
