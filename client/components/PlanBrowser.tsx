@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { ArrowSquareOut, CaretRight, FileArrowUp, LinkSimple, PencilSimple, Plus, Sparkle, WarningCircle } from '@phosphor-icons/react';
+import { ArrowSquareOut, CaretRight, FileArrowUp, LinkSimple, PencilSimple, Plus, Sparkle, Trash, WarningCircle } from '@phosphor-icons/react';
 import type { Capability, Dimension, Health, Initiative, PlanLink, ProjectSummary } from '../../shared/types';
 import { api } from '../api';
 import { navigate, useApp, useToast } from '../lib/app';
@@ -11,7 +11,7 @@ import { averageProgress, planHealth, planState } from '../../shared/planStatus'
 import type { PlanState } from '../../shared/planStatus';
 import { fmtDate, projectName } from '../lib/format';
 import { spotlight, stagger } from '../lib/motion';
-import { Dialog, HealthBadge, Meter } from './ui';
+import { Dialog, Field, HealthBadge, Meter } from './ui';
 import { SearchSelect } from './SearchSelect';
 
 // The Portfolio, the way the PMO's Transformation Capabilities workbook reads: Capability > Dimension > plan
@@ -401,6 +401,86 @@ function AssignPm({ it, mayAssign, onChanged }: { it: Initiative; mayAssign: boo
 }
 
 /** The plan projects of a dimension, each with the system's projects that deliver it. */
+/**
+ * Deleting a plan project for good: the PMO only, with the reason, which stays in the activity log. One that has
+ * started is not deleted here: its project goes first, on its own page (or is unlinked), and the dialog says so.
+ */
+export function DeletePlanProject({ it, projects, onClose, onDeleted }: { it: Initiative; projects: ProjectSummary[]; onClose: () => void; onDeleted: () => void }) {
+  const { t, lang } = useT();
+  const toast = useToast();
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const started = projects.length > 0;
+  const ok = reason.trim().length >= 5;
+  const remove = async () => {
+    setBusy(true);
+    try {
+      const r = await api.post<{ requestsClosed: number }>(`/api/transformation/initiatives/${it.id}/delete`, { reason: reason.trim() });
+      toast(r.requestsClosed ? t('planDeletedRequests', { n: r.requestsClosed }) : t('planDeleted'));
+      onDeleted();
+    } catch (e) {
+      toast((e as Error).message, 'bad');
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog
+      title={t('planDeleteTitle')}
+      onClose={onClose}
+      width={500}
+      footer={
+        started ? (
+          <button className="btn" onClick={onClose}>
+            {t('close')}
+          </button>
+        ) : (
+          <>
+            <button className="btn" onClick={onClose}>
+              {t('cancel')}
+            </button>
+            <button className="btn btn-primary btn-danger-solid" disabled={!ok || busy} onClick={remove}>
+              {t('deleteForever')}
+            </button>
+          </>
+        )
+      }
+    >
+      <div style={{ display: 'grid', gap: 14 }}>
+        <div>
+          <div style={{ fontWeight: 600 }} dir="auto">
+            {it.name}
+          </div>
+          <p className="ink-2" style={{ margin: '8px 0 0', fontSize: 14 }}>
+            {t(started ? 'planDeleteStarted' : 'planDeleteBody')}
+          </p>
+        </div>
+        {started ? (
+          <ul className="plan-delete-list">
+            {projects.map((p) => (
+              <li key={p.id}>
+                <a href={`#/projects/${p.id}/plan`} onClick={onClose}>
+                  <span className="code">{p.code}</span>
+                  <span dir="auto">{projectName(p, lang)}</span>
+                  <ArrowSquareOut size={13} aria-hidden />
+                </a>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <>
+            <Field label={t('deleteReason')} hint={t('deleteReasonHint')}>
+              <textarea className="textarea" autoFocus value={reason} onChange={(e) => setReason(e.target.value)} />
+            </Field>
+            <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+              {t('planDeleteReimport')}
+            </p>
+          </>
+        )}
+      </div>
+    </Dialog>
+  );
+}
+
 export function InitiativeList({ inits, byId, query, managers = [], onChanged }: { inits: Initiative[]; byId: Map<number, ProjectSummary>; query: string; managers?: (number | null)[]; onChanged?: () => void }) {
   const { t, lang } = useT();
   const { meta, can } = useApp();
@@ -408,9 +488,23 @@ export function InitiativeList({ inits, byId, query, managers = [], onChanged }:
   const q = query.trim().toLowerCase();
   const shown = inits.filter((i) => !q || i.name.toLowerCase().includes(q) || i.projectIds.some((id) => (byId.get(id)?.name ?? '').toLowerCase().includes(q)));
   const [emptyOpen, setEmptyOpen] = useState<Initiative | null>(null);
+  const [deleting, setDeleting] = useState<Initiative | null>(null);
+  // A plan project of the workbook (a project of its own in the program is deleted on its own page).
+  const mayDelete = (it: Initiative) => can('projects.edit_all') && it.id > 0;
   return (
     <div className="plan-list">
       {emptyOpen && <EmptyPlanDialog it={emptyOpen} onClose={() => setEmptyOpen(null)} />}
+      {deleting && (
+        <DeletePlanProject
+          it={deleting}
+          projects={projectsOf([deleting], byId)}
+          onClose={() => setDeleting(null)}
+          onDeleted={() => {
+            setDeleting(null);
+            onChanged?.();
+          }}
+        />
+      )}
       {shown.map((it, n) => {
         const projects = projectsOf([it], byId);
         return (
@@ -435,6 +529,11 @@ export function InitiativeList({ inits, byId, query, managers = [], onChanged }:
                 {projects.length === 0 && <span className="tag muted">{t('planNotStarted')}</span>}
                 {projects.length === 0 && <AssignPm it={it} mayAssign={mayAssign} onChanged={onChanged} />}
                 {projects.length === 0 && <StartProject it={it} />}
+                {mayDelete(it) && (
+                  <button type="button" className="btn btn-ghost btn-icon btn-sm btn-danger" title={t('planDelete')} aria-label={`${t('planDelete')}: ${it.name}`} onClick={() => setDeleting(it)}>
+                    <Trash size={15} aria-hidden />
+                  </button>
+                )}
               </div>
             </div>
             {projects.length > 0 && (
@@ -467,6 +566,7 @@ export function InitiativeDetail({ it, byId, projects, onLinked }: { it: Initiat
   const { can } = useApp();
   const toast = useToast();
   const [adding, setAdding] = useState<number | ''>('');
+  const [deleting, setDeleting] = useState(false);
   const linked = projectsOf([it], byId);
   const fields: [string, string | null][] = [
     [t('planType'), it.type],
@@ -550,6 +650,25 @@ export function InitiativeDetail({ it, byId, projects, onLinked }: { it: Initiat
             <LinkSimple size={14} aria-hidden /> {t('planLink')}
           </button>
         </div>
+      )}
+      {can('projects.edit_all') && it.id > 0 && (
+        <div className="plan-delete">
+          <button type="button" className="btn btn-ghost btn-sm btn-danger" onClick={() => setDeleting(true)}>
+            <Trash size={15} aria-hidden /> {t('planDelete')}
+          </button>
+        </div>
+      )}
+      {deleting && (
+        <DeletePlanProject
+          it={it}
+          projects={linked}
+          onClose={() => setDeleting(false)}
+          onDeleted={() => {
+            setDeleting(false);
+            navigate(`/portfolio/d/${it.dimensionId}`);
+            onLinked();
+          }}
+        />
       )}
     </>
   );

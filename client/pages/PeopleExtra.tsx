@@ -397,6 +397,7 @@ const LABELS: Record<string, [string, string]> = {
   'project.updated': ['Changed a project', 'عدّل مشروعًا'],
   'project.archived': ['Archived a project', 'أرشف مشروعًا'],
   'project.deleted': ['Deleted a project', 'حذف مشروعًا'],
+  'plan.project_deleted': ['Deleted a plan project', 'حذف مشروعًا من الخطة'],
   'project.imported': ['Imported from the tracker', 'استورد من المتتبع'],
   'task.created': ['Added to a plan', 'أضاف إلى خطة'],
   'task.moved': ['Moved in a plan', 'حرّك في خطة'],
@@ -465,7 +466,8 @@ function summary(a: AuditRow, lang: 'en' | 'ar'): string {
     if (d.stageFrom) bits.push(`${d.stageFrom} → ${d.stage}`);
     if (Array.isArray(d.fields) && d.fields.length) bits.push(d.fields.join(', '));
   }
-  if (a.action === 'baseline.reset' && d.reason) bits.push(`${lang === 'ar' ? 'السبب' : 'reason'}: ${d.reason}`);
+  if (a.action === 'plan.project_deleted' && d.program) bits.push(String(d.program));
+  if ((a.action === 'baseline.reset' || a.action === 'plan.project_deleted') && d.reason) bits.push(`${lang === 'ar' ? 'السبب' : 'reason'}: ${d.reason}`);
   if ((a.action.startsWith('deadline.') || a.action === 'task.moved') && (d.from || d.to)) bits.push(`${[].concat(d.from ?? []).join(' - ')} → ${[].concat(d.to ?? []).join(' - ')}`);
   if (a.action.startsWith('holiday.') && d.from) bits.push(d.from === d.to ? d.from : `${d.from} → ${d.to}`);
   if (a.action === 'escalation.raised') bits.push(`${lang === 'ar' ? 'المستوى' : 'level'} ${d.level} → ${d.to}`);

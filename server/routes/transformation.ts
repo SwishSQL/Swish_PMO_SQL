@@ -116,6 +116,52 @@ transformationRouter.put(
   }),
 );
 
+/**
+ * The PMO removes a plan project from the plan for good ({ reason }: it stays in the log). Only one that no project
+ * delivers: a project is deleted on its own page first, with everything under it, or moved elsewhere in the plan. A
+ * request waiting to start it is closed as rejected, with the reason, and the one who asked is told.
+ */
+transformationRouter.post(
+  '/transformation/initiatives/:id/delete',
+  route(async (req, res) => {
+    if (!can(req, 'projects.edit_all')) throw new HttpError(403, 'Only the PMO deletes a plan project.');
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) throw new HttpError(404, 'Plan project not found.');
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 1000) : '';
+    if (reason.length < 5) throw new HttpError(400, 'Give the reason for deleting the plan project.');
+    const me = req.user!;
+    const closed = await db.tx(async (q) => {
+      const { rows: cur } = await q.query(
+        `SELECT i.id, i.name, i.dimension_id, d.name AS program, c.name AS portfolio
+           FROM initiatives i WITH (UPDLOCK) JOIN dimensions d ON d.id = i.dimension_id JOIN capabilities c ON c.id = d.capability_id WHERE i.id = $1`,
+        [id],
+      );
+      const it = cur[0];
+      if (!it) throw new HttpError(404, 'Plan project not found.');
+      const { rows: linked } = await q.query('SELECT code, name, archived FROM projects WHERE initiative_id = $1 ORDER BY code', [id]);
+      if (linked.length) {
+        const names = linked.map((p) => `${p.code} ${p.name}${p.archived ? ' (archived)' : ''}`).join(', ');
+        throw new HttpError(409, `This plan project has started: ${names}. Delete that project on its own page first, or move it elsewhere in the plan.`);
+      }
+      const { rows: waiting } = await q.query("SELECT id, name, requested_by, dimension_id FROM project_requests WITH (UPDLOCK) WHERE initiative_id = $1 AND status = 'pending'", [id]);
+      const note = `The plan project was removed from the plan: ${reason}`;
+      for (const r of waiting) {
+        await q.query("UPDATE project_requests SET status = 'rejected', decided_by = $2, decided_at = SYSDATETIMEOFFSET(), note = $3 WHERE id = $1 AND status = 'pending'", [r.id, me.id, note]);
+        await logActivity(q, null, me.id, 'project.request_rejected', { requestId: r.id, name: r.name, note, step: 'pmo' });
+      }
+      // The record outlives the plan project: who removed it, from where, and why.
+      await logActivity(q, null, me.id, 'plan.project_deleted', { initiativeId: id, name: it.name, program: it.program, portfolio: it.portfolio, reason, requestsClosed: waiting.length });
+      await q.query('DELETE FROM initiatives WHERE id = $1', [id]);
+      return waiting.map((r) => ({ ...r, note }));
+    });
+    for (const r of closed) {
+      if (r.requested_by === me.id) continue;
+      await notify(db, [r.requested_by], { kind: 'project.request_decided', data: { decision: 'reject', name: r.name, by: me.name, reason: r.note, dimensionId: r.dimension_id } }, me.id);
+    }
+    res.json({ ok: true, requestsClosed: closed.length });
+  }),
+);
+
 /** The PMO adds a program (dimension) to a portfolio (capability): { capabilityId, name, managerUserId? }. */
 transformationRouter.post(
   '/transformation/dimensions',
