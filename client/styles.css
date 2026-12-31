@@ -5093,7 +5093,44 @@ a.btn {
 .plan-item-tags {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
+}
+.plan-delete {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.plan-delete-list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.plan-delete-list a {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: inherit;
+  font-size: 14px;
+  text-decoration: none;
+}
+.plan-delete-list a:hover {
+  background: var(--surface-2);
+}
+.plan-delete-list .code {
+  white-space: nowrap;
+}
+.plan-delete-list svg {
+  flex: none;
+  margin-inline-start: auto;
+  color: var(--ink-3);
 }
 .plan-projects {
   list-style: none;

@@ -3844,6 +3844,67 @@ async function everyRow(): Promise<Record<string, string[]>> {
   return out;
 }
 
+test('the PMO deletes a plan project that has not started, with a reason; a started one keeps its project first', async () => {
+  const load = async () => (await owner('GET', '/api/transformation')).body;
+  const dimsOf = (plan: any[]) => plan.flatMap((c: any) => c.dimensions);
+  const find = (plan: any[], id: number) => dimsOf(plan).flatMap((d: any) => d.initiatives).find((i: any) => i.id === id);
+  const del = (c: Call, id: number, reason?: string) => c('POST', `/api/transformation/initiatives/${id}/delete`, reason === undefined ? {} : { reason });
+  const prog = dimsOf(await load()).find((d: any) => d.initiatives.filter((i: any) => i.projectIds.length === 0).length >= 2);
+  assert.ok(prog, 'a program with two plan projects nobody started');
+  const [waited, started] = prog.initiatives.filter((i: any) => i.projectIds.length === 0);
+  const sun = '2026-12-06';
+
+  // Someone asks to start the first one: it waits for its approvals, as any new project under the plan.
+  const was = prog.managerUserId;
+  assert.equal((await owner('PUT', '/api/transformation/manager', { kind: 'dimension', id: prog.id, userId: ids.member })).status, 200);
+  const asked = await member('POST', '/api/projects', { name: waited.name, departmentId: ids.deptA, sponsor: 'Sponsor', startDate: sun, endDate: addDays(sun, 30), programId: prog.id, initiativeId: waited.id, managerId: ids.pm });
+  assert.equal(asked.status, 202, JSON.stringify(asked.body));
+
+  // Only the PMO, and with a reason.
+  assert.equal((await del(member, waited.id, 'It is my program')).status, 403, 'not the program manager');
+  assert.equal((await del(pm, waited.id, 'Not needed any more')).status, 403);
+  assert.equal((await del(owner, waited.id)).status, 400, 'a reason');
+  assert.equal((await del(owner, waited.id, 'no')).status, 400, 'a real reason');
+  assert.equal((await del(owner, 999999, 'Not needed any more')).status, 404);
+  assert.ok(find(await load(), waited.id), 'still in the plan');
+
+  // Deleted straight from the plan: no project is created for it. The request that waited is closed, and its author told.
+  const since = (await member('GET', '/api/notifications')).body.length;
+  const gone = await del(owner, waited.id, 'Dropped from the 2027 plan');
+  assert.equal(gone.status, 200, JSON.stringify(gone.body));
+  assert.equal(gone.body.requestsClosed, 1);
+  assert.equal(find(await load(), waited.id), undefined, 'out of the plan');
+  assert.ok(find(await load(), started.id), 'the others stay');
+  const closed = (await owner('GET', `/api/project-requests?programId=${prog.id}`)).body.find((r: any) => r.id === asked.body.id);
+  assert.equal(closed.status, 'rejected');
+  assert.match(closed.note, /removed from the plan: Dropped from the 2027 plan/);
+  const told = (await member('GET', '/api/notifications')).body;
+  assert.ok(told.length > since && told.some((n: any) => n.kind === 'project.request_decided' && n.data.decision === 'reject' && /Dropped from the 2027 plan/.test(n.data.reason)), 'the one who asked is told why');
+  assert.equal((await del(owner, waited.id, 'Dropped from the 2027 plan')).status, 404, 'once');
+  const log = (await owner('GET', '/api/audit?group=plan')).body.rows.find((a: any) => a.action === 'plan.project_deleted');
+  assert.ok(log, 'in the activity log');
+  assert.deepEqual([log.detail.name, log.detail.reason, log.detail.requestsClosed], [waited.name, 'Dropped from the 2027 plan', 1]);
+
+  // One that has started is not deleted from the plan: its project goes first, on its own page. (With no manager
+  // on the program or its portfolio, the PMO's project is created at once.)
+  const cap = (await load()).find((c: any) => c.dimensions.some((d: any) => d.id === prog.id));
+  assert.equal((await owner('PUT', '/api/transformation/manager', { kind: 'dimension', id: prog.id, userId: null })).status, 200);
+  assert.equal((await owner('PUT', '/api/transformation/manager', { kind: 'capability', id: cap.id, userId: null })).status, 200);
+  const made = await owner('POST', '/api/projects', { name: started.name, initiativeId: started.id, departmentId: ids.deptA, managerId: ids.pm, startDate: sun, endDate: addDays(sun, 30) });
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  const refused = await del(owner, started.id, 'Dropped from the 2027 plan');
+  assert.equal(refused.status, 409, JSON.stringify(refused.body));
+  assert.match(refused.body.error, new RegExp(`has started: ${made.body.project.code} `));
+  assert.ok(find(await load(), started.id), 'still in the plan, with its project');
+  assert.equal((await owner('POST', `/api/projects/${made.body.project.id}/delete`, { reason: 'Dropped from the 2027 plan' })).status, 200);
+  assert.ok(find(await load(), started.id), 'deleting the project leaves the plan project, not started again');
+  assert.equal((await del(owner, started.id, 'Dropped from the 2027 plan')).status, 200);
+  assert.equal(find(await load(), started.id), undefined);
+
+  assert.equal((await owner('PUT', '/api/transformation/manager', { kind: 'dimension', id: prog.id, userId: was })).status, 200);
+  assert.equal((await owner('PUT', '/api/transformation/manager', { kind: 'capability', id: cap.id, userId: cap.managerUserId })).status, 200);
+});
+
 test('a backup restores every row it holds, stored JSON included', async () => {
   // Something in each kind of stored JSON, the Arabic included.
   assert.equal((await owner('POST', '/api/me/tour-done', { page: 'home' })).status, 200);
